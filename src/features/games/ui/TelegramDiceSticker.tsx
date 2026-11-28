@@ -144,6 +144,40 @@ export default function TelegramDiceSticker({
             : 'drop-shadow(0 4px 14px rgba(0, 0, 0, 0.45))'
         }}
       >
+        {/* Layer 0: Slot machine cabinet body */}
+        <svg
+          viewBox="0 0 200 200"
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 0, pointerEvents: 'none' }}
+        >
+          <defs>
+            <linearGradient id="slotBodyGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#3c4252" />
+              <stop offset="50%" stopColor="#262a36" />
+              <stop offset="100%" stopColor="#181b24" />
+            </linearGradient>
+            <linearGradient id="slotTrimGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#facc15" />
+              <stop offset="50%" stopColor="#eab308" />
+              <stop offset="100%" stopColor="#ca8a04" />
+            </linearGradient>
+          </defs>
+          {/* Main cabinet */}
+          <rect x="14" y="38" width="152" height="134" rx="18" fill="url(#slotBodyGrad)" stroke="url(#slotTrimGrad)" strokeWidth="3.5" />
+          {/* Top arch */}
+          <path d="M 48 38 C 48 16, 132 16, 132 38 Z" fill="#262a36" stroke="url(#slotTrimGrad)" strokeWidth="3" />
+          {/* Inner reel recess */}
+          <rect x="22" y="50" width="136" height="96" rx="10" fill="#11131a" stroke="#4b5563" strokeWidth="1.5" />
+          {/* Bottom control panel */}
+          <rect x="26" y="152" width="128" height="12" rx="6" fill="#141720" stroke="#374151" strokeWidth="1" />
+          <circle cx="44" cy="158" r="3" fill="#ef4444" />
+          <circle cx="56" cy="158" r="3" fill="#eab308" />
+          <circle cx="68" cy="158" r="3" fill="#10b981" />
+          <rect x="96" y="155" width="44" height="6" rx="3" fill="#0b0d12" stroke="#4b5563" strokeWidth="0.8" />
+          {/* Base feet */}
+          <rect x="26" y="172" width="24" height="7" rx="3" fill="#1f2937" />
+          <rect x="130" y="172" width="24" height="7" rx="3" fill="#1f2937" />
+        </svg>
+
         {/* Layer 1: Slot machine background */}
         <img
           src={bgSrc}
@@ -175,13 +209,31 @@ export default function TelegramDiceSticker({
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', zIndex: 2 }}
         />
 
-        {/* Layer 5: Frame & handle */}
+        {/* Layer 5: Frame */}
         <img
           key={`frame_${frameSrc}_${animTimestamp}`}
           src={frameSrc}
           alt="Slots Frame"
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', zIndex: 3 }}
         />
+
+        {/* Layer 6: Animated Lever on the right */}
+        <svg
+          viewBox="0 0 200 200"
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 4, pointerEvents: 'none' }}
+        >
+          {/* Lever base mount */}
+          <rect x="166" y="88" width="12" height="32" rx="5" fill="#4b5563" stroke="#9ca3af" strokeWidth="1.5" />
+          {/* Lever arm + red knob */}
+          <g style={{
+            transformOrigin: '172px 104px',
+            transform: (isSpinning || isWaiting) ? 'scaleY(-0.75) translateY(-10px)' : 'scaleY(1)',
+            transition: 'transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1)'
+          }}>
+            <line x1="174" y1="104" x2="184" y2="52" stroke="#d1d5db" strokeWidth="5" strokeLinecap="round" />
+            <circle cx="185" cy="48" r="9.5" fill="#ef4444" stroke="#fca5a5" strokeWidth="1.5" />
+          </g>
+        </svg>
       </div>
     );
   }
