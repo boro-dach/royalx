@@ -5779,9 +5779,26 @@ function initTelegramBot(token) {
             }).catch(() => {});
           }
 
+          // Check if claimer is a brand-new user (for referral)
+          const claimerIsNew = !db.data.users[claimerId];
+
           // Ensure claimer exists with their name before redeeming
           db.getUser(claimerId, claimerName);
-          const redeemed = db.redeemCheck(claimerId, { code: checkCode });
+
+          // Auto-referral: if claimer is new and check is referral, link to creator
+          if (claimerIsNew && pendingRef?.isReferral && checkBefore?.creatorId) {
+            const claimerUser = db.data.users[claimerId];
+            if (claimerUser && !claimerUser.referrerId && String(checkBefore.creatorId) !== claimerId) {
+              claimerUser.referrerId = String(checkBefore.creatorId);
+              const referrer = db.data.users[String(checkBefore.creatorId)];
+              if (referrer) referrer.referralsCount = (referrer.referralsCount || 0) + 1;
+              console.log(`[InlineCheck] 🤝 New user ${claimerId} became referral of ${checkBefore.creatorId}`);
+            }
+          }
+
+          // Get password from pending token if applicable
+          const checkPassword = pendingRef?.password || '';
+          const redeemed = db.redeemCheck(claimerId, { code: checkCode, password: checkPassword });
 
           if (!redeemed.success) {
             if (query.inline_message_id && (!checkBefore.active || checkBefore.usesLeft <= 0)) {
@@ -6003,7 +6020,41 @@ function initTelegramBot(token) {
           }
         }
 
-        const makeCheckArticle = ({ perUse, uses, description = '' }) => {
+        // ---- Query parser ----
+        // Format: <amount> [uses] [description] [pass:<password>]
+        // Examples:
+        //   "5"                   → $5, 1 use
+        //   "5 3"                 → $5×3
+        //   "5 3 Birthday gift"   → $5×3 with description
+        //   "5 1 Gift pass:secret"→ $5, password "secret"
+        //   "5 pass:abc"          → $5, password "abc"
+        const parseQuery = (q) => {
+          let str = q.trim();
+          let password = '';
+          const passMatch = str.match(/(?:^|\s)pass:(\S+)/i);
+          if (passMatch) {
+            password = passMatch[1];
+            str = str.replace(passMatch[0], ' ').trim();
+          }
+          const tokens = str.split(/\s+/);
+          const rawAmount = tokens[0] || '';
+          const perUse = parseFloat(rawAmount.replace(',', '.'));
+          let uses = 1;
+          let description = '';
+          if (tokens.length > 1) {
+            const second = parseInt(tokens[1], 10);
+            if (!isNaN(second) && second >= 1 && second <= 10000) {
+              uses = second;
+              description = tokens.slice(2).join(' ').trim();
+            } else {
+              description = tokens.slice(1).join(' ').trim();
+            }
+          }
+          return { perUse, uses, description: description.slice(0, 120), password };
+        };
+
+        // ---- Article builder ----
+        const makeCheckArticle = ({ perUse, uses, description = '', password = '' }) => {
           const totalCost = parseFloat((perUse * uses).toFixed(2));
           const token = crypto.randomBytes(4).toString('hex');
           db.data.pendingInlineChecks[token] = {
@@ -6012,41 +6063,49 @@ function initTelegramBot(token) {
             amount: perUse,
             maxUses: uses,
             description: String(description || '').trim().slice(0, 120),
+            password: String(password || '').trim(),
+            isReferral: true,  // всегда реферальный
             createdAt: nowMs,
             checkCode: null
           };
 
-          const title = uses > 1
-            ? `💳 Создать чек на $${totalCost.toFixed(2)} (${uses}×$${perUse.toFixed(2)})`
-            : `💳 Создать чек на $${perUse.toFixed(2)}`;
-          const desc = (description ? `«${description}» • ` : '') + `Баланс: $${balance.toFixed(2)} • Нажмите для отправки`;
+          const hasPass = Boolean(password);
+          const totalStr = uses > 1 ? `$${totalCost.toFixed(2)} (${uses}×$${perUse.toFixed(2)})` : `$${perUse.toFixed(2)}`;
+          const title = `💳 Чек ${totalStr}` +
+            (hasPass ? ' 🔒' : '') +
+            (description ? ` — ${description}` : '');
+          const descLine = [
+            `Баланс: $${balance.toFixed(2)}`,
+            hasPass ? 'с паролем' : '',
+            'Нажмите для отправки'
+          ].filter(Boolean).join(' • ');
+
           const cardText =
             `💳 <b>Чек Royal X на $${perUse.toFixed(2)}</b>\n` +
             `👤 От: <b>${escapeHtml(user.name || firstName)}</b>\n` +
             (description ? `💬 <i>${escapeHtml(description)}</i>\n` : '') +
+            (hasPass ? `🔒 <i>Защищён паролем</i>\n` : '') +
             `📊 Осталось активаций: <b>${uses} из ${uses}</b>`;
+
+          const btnText = uses > 1
+            ? `🎁 Забрать $${perUse.toFixed(2)} (${uses}/${uses})`
+            : `🎁 Забрать $${perUse.toFixed(2)}`;
 
           return {
             type: 'article',
             id: `ic_${token}`,
             title,
-            description: desc,
-            input_message_content: {
-              message_text: cardText,
-              parse_mode: 'HTML'
-            },
+            description: descLine,
+            input_message_content: { message_text: cardText, parse_mode: 'HTML' },
             reply_markup: {
-              inline_keyboard: [[{
-                text: uses > 1 ? `🎁 Забрать $${perUse.toFixed(2)} (${uses}/${uses})` : `🎁 Забрать $${perUse.toFixed(2)}`,
-                callback_data: `ic_claim_${token}`
-              }]]
+              inline_keyboard: [[{ text: btnText, callback_data: `ic_claim_${token}` }]]
             }
           };
         };
 
         const results = [];
 
-        // Case 1: User typed an existing check code (CHK-...)
+        // ── Case 1: Existing check code CHK-… ──
         if (/^CHK-[A-Z0-9]+$/i.test(rawQ)) {
           const code = rawQ.toUpperCase();
           const existing = db.data.checks?.[code];
@@ -6055,132 +6114,102 @@ function initTelegramBot(token) {
               `💳 <b>Чек Royal X на $${existing.amount.toFixed(2)}</b>\n` +
               `👤 От: <b>${escapeHtml(existing.creatorName || firstName)}</b>\n` +
               (existing.description ? `💬 <i>${escapeHtml(existing.description)}</i>\n` : '') +
+              (existing.hasPassword ? `🔒 <i>Защищён паролем</i>\n` : '') +
               `📊 Осталось активаций: <b>${existing.usesLeft} из ${existing.maxUses}</b>`;
+            const btnText = existing.maxUses > 1
+              ? `🎁 Забрать $${existing.amount.toFixed(2)} (${existing.usesLeft}/${existing.maxUses})`
+              : `🎁 Забрать $${existing.amount.toFixed(2)}`;
             results.push({
               type: 'article',
               id: `chk_${code}`,
-              title: `📤 Отправить чек ${code} ($${existing.amount.toFixed(2)})`,
-              description: `Осталось активаций: ${existing.usesLeft} из ${existing.maxUses}`,
+              title: `📤 Отправить чек ${code} ($${existing.amount.toFixed(2)})` + (existing.hasPassword ? ' 🔒' : ''),
+              description: `Осталось: ${existing.usesLeft}/${existing.maxUses}`,
               input_message_content: { message_text: cardText, parse_mode: 'HTML' },
-              reply_markup: {
-                inline_keyboard: [[{
-                  text: existing.maxUses > 1 ? `🎁 Забрать $${existing.amount.toFixed(2)} (${existing.usesLeft}/${existing.maxUses})` : `🎁 Забрать $${existing.amount.toFixed(2)}`,
-                  callback_data: `chk_claim_${code}`
-                }]]
-              }
+              reply_markup: { inline_keyboard: [[{ text: btnText, callback_data: `chk_claim_${code}` }]] }
             });
           }
         }
 
-        // Case 2: Empty query -> show quick check creation cards
+        // ── Case 2: Empty query → presets ──
         if (results.length === 0 && rawQ === '') {
           const presets = [1, 5, 10, 25, 50].filter(v => balance >= v);
-          if (presets.length === 0 && balance >= 0.01) {
-            presets.push(parseFloat(balance.toFixed(2)));
-          }
-          for (const amt of presets) {
-            results.push(makeCheckArticle({ perUse: amt, uses: 1 }));
-          }
+          if (presets.length === 0 && balance >= 0.01) presets.push(parseFloat(balance.toFixed(2)));
 
-          if (results.length === 0) {
+          if (presets.length === 0) {
             results.push({
               type: 'article',
               id: 'ic_no_balance',
               title: `💳 Создать чек • Баланс: $${balance.toFixed(2)}`,
-              description: 'Недостаточно средств. Нажмите кнопку «Создать чек в боте» выше для пополнения.',
+              description: 'Недостаточно средств.',
               input_message_content: {
-                message_text: `🎰 <b>Royal X</b> — играй и отправляй чеки друзьям прямо в Telegram!`,
+                message_text: `🎰 <b>Royal X</b> — пополните баланс, чтобы создавать чеки!`,
                 parse_mode: 'HTML'
               },
-              reply_markup: {
-                inline_keyboard: [[{ text: '🚀 Открыть Royal X', url: `https://t.me/${BOT_USERNAME}` }]]
-              }
+              reply_markup: { inline_keyboard: [[{ text: '💰 Пополнить в Royal X', url: `https://t.me/${BOT_USERNAME}` }]] }
             });
           } else {
+            for (const amt of presets) {
+              results.push(makeCheckArticle({ perUse: amt, uses: 1 }));
+            }
+            // Format hint card
             results.push({
               type: 'article',
               id: 'ic_hint',
-              title: `✏️ Введите свою сумму: @${BOT_USERNAME} 2.5`,
-              description: `Формат: [сумма] [кол-во активаций] [комментарий] • Баланс: $${balance.toFixed(2)}`,
+              title: `✏️ Своя сумма / параметры...`,
+              description: `Формат: сумма [кол-во] [описание] [pass:пароль] • Баланс: $${balance.toFixed(2)}`,
               input_message_content: {
-                message_text: `💡 Для создания чека на любую сумму введите в поле ввода:\n<code>@${BOT_USERNAME} 5</code> или <code>@${BOT_USERNAME} 5 3 Подарок</code>`,
+                message_text:
+                  `📋 <b>Формат создания чека:</b>\n\n` +
+                  `<code>@${BOT_USERNAME} 5</code> — чек $5\n` +
+                  `<code>@${BOT_USERNAME} 5 3</code> — чек $5 × 3 активации\n` +
+                  `<code>@${BOT_USERNAME} 5 3 Подарок</code> — с описанием\n` +
+                  `<code>@${BOT_USERNAME} 5 1 Имя pass:secret</code> — с паролем\n\n` +
+                  `<i>Получатель чека станет вашим рефералом автоматически 🤝</i>`,
                 parse_mode: 'HTML'
               }
             });
           }
         }
 
-        // Case 3: Custom amount query: "<amount> [uses] [description]"
+        // ── Case 3: Custom query ──
         if (results.length === 0 && rawQ !== '') {
-          const m = rawQ.match(/^(\d+(?:[.,]\d{1,2})?)(?:\s+(.*))?$/);
-          if (m) {
-            const perUse = parseFloat(m[1].replace(',', '.'));
-            let uses = 1;
-            let description = '';
-            if (m[2]) {
-              const rest = m[2].trim();
-              const usesMatch = rest.match(/^(\d+)(?:\s+(.*))?$/);
-              if (usesMatch) {
-                const parsedUses = parseInt(usesMatch[1], 10);
-                if (parsedUses >= 1 && parsedUses <= 10000) {
-                  uses = parsedUses;
-                  description = (usesMatch[2] || '').trim();
-                } else {
-                  description = rest;
-                }
-              } else {
-                description = rest;
-              }
-            }
+          const { perUse, uses, description, password } = parseQuery(rawQ);
 
-            if (!Number.isFinite(perUse) || perUse < 0.01) {
-              results.push({
-                type: 'article',
-                id: 'ic_min_err',
-                title: '❌ Минимальная сумма чека — $0.01',
-                description: `Ваш баланс: $${balance.toFixed(2)}`,
-                input_message_content: {
-                  message_text: `❌ Минимальная сумма чека в Royal X — $0.01.`,
-                  parse_mode: 'HTML'
-                }
-              });
-            } else {
-              const totalCost = parseFloat((perUse * uses).toFixed(2));
-              if (balance < totalCost) {
-                results.push({
-                  type: 'article',
-                  id: 'ic_low_balance',
-                  title: `❌ Недостаточно средств (нужно $${totalCost.toFixed(2)})`,
-                  description: `Ваш баланс: $${balance.toFixed(2)} • Пополните баланс в боте`,
-                  input_message_content: {
-                    message_text: `🎰 <b>Royal X</b> — пополните баланс, чтобы создавать чеки прямо в чатах!`,
-                    parse_mode: 'HTML'
-                  },
-                  reply_markup: {
-                    inline_keyboard: [[{ text: '💰 Пополнить в Royal X', url: `https://t.me/${BOT_USERNAME}?start=checks` }]]
-                  }
-                });
-              } else {
-                results.push(makeCheckArticle({ perUse, uses, description }));
-              }
-            }
-          } else {
+          if (!Number.isFinite(perUse) || perUse < 0.01) {
             results.push({
               type: 'article',
-              id: 'ic_format_hint',
-              title: `💳 Создать чек в Royal X (Баланс: $${balance.toFixed(2)})`,
-              description: `Введите сумму после пробела, например: @${BOT_USERNAME} 5`,
-              input_message_content: {
-                message_text: `💡 Введите сумму чека после <code>@${BOT_USERNAME} </code>, например: <code>@${BOT_USERNAME} 5</code>`,
-                parse_mode: 'HTML'
-              }
+              id: 'ic_min_err',
+              title: '❌ Минимальная сумма — $0.01',
+              description: `Баланс: $${balance.toFixed(2)} • Формат: @${BOT_USERNAME} 5 [кол-во] [описание] [pass:пароль]`,
+              input_message_content: { message_text: `❌ Минимальная сумма чека — $0.01.`, parse_mode: 'HTML' }
             });
+          } else {
+            const totalCost = parseFloat((perUse * uses).toFixed(2));
+            if (balance < totalCost) {
+              results.push({
+                type: 'article',
+                id: 'ic_low_balance',
+                title: `❌ Не хватает средств (нужно $${totalCost.toFixed(2)}, баланс $${balance.toFixed(2)})`,
+                description: `Пополните баланс в боте`,
+                input_message_content: {
+                  message_text: `🎰 <b>Royal X</b> — пополните баланс, чтобы создавать чеки!`, parse_mode: 'HTML'
+                },
+                reply_markup: { inline_keyboard: [[{ text: '💰 Пополнить', url: `https://t.me/${BOT_USERNAME}?start=checks` }]] }
+              });
+            } else {
+              results.push(makeCheckArticle({ perUse, uses, description, password }));
+            }
           }
         }
 
-        if (cleaned || results.some(r => r.id.startsWith('ic_') && r.id.length === 11)) {
-          db.save();
-        }
+        if (cleaned) db.save();
+        // Save newly created pending tokens
+        const hasNew = results.some(r => {
+          if (!r.id.startsWith('ic_')) return false;
+          const tok = r.id.replace('ic_', '');
+          return db.data.pendingInlineChecks[tok] && !db.data.pendingInlineChecks[tok].checkCode;
+        });
+        if (hasNew) db.save();
 
         await telegramBot.answerInlineQuery(query.id, results, {
           cache_time: 0,
@@ -6204,7 +6233,8 @@ function initTelegramBot(token) {
         const created = db.createCheck(pending.creatorId, {
           amount: pending.amount,
           maxUses: pending.maxUses,
-          description: pending.description
+          description: pending.description,
+          password: pending.password || ''
         });
 
         if (created.success) {
