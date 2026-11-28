@@ -78,10 +78,12 @@ export default function RedBlackGame({ onBack }: RedBlackGameProps) {
 
   const stripRef = useRef<HTMLDivElement | null>(null);
   const spinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const spinIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     return () => {
       if (spinTimerRef.current) clearTimeout(spinTimerRef.current);
+      if (spinIntervalRef.current) clearInterval(spinIntervalRef.current);
     };
   }, []);
 
@@ -143,13 +145,23 @@ export default function RedBlackGame({ onBack }: RedBlackGameProps) {
       }
     }
 
-    setWinningPocket(target);
+    // Cycle random pockets every 250ms during spin
+    if (spinIntervalRef.current) clearInterval(spinIntervalRef.current);
+    setWinningPocket(POCKETS[Math.floor(Math.random() * POCKETS.length)]);
+    spinIntervalRef.current = setInterval(() => {
+      setWinningPocket(POCKETS[Math.floor(Math.random() * POCKETS.length)]);
+    }, 250);
 
-    // Spin animation duration: 2.2s
+    // Spin animation duration: 2.25s, then reveal actual result
     if (spinTimerRef.current) clearTimeout(spinTimerRef.current);
     spinTimerRef.current = setTimeout(() => {
+      if (spinIntervalRef.current) {
+        clearInterval(spinIntervalRef.current);
+        spinIntervalRef.current = null;
+      }
+      setWinningPocket(target);
       finishSpin(target, isWin, bet);
-    }, 2200);
+    }, 2250);
   };
 
   const finishSpin = (pocket: Pocket, isWin: boolean, bet: number) => {
