@@ -3993,7 +3993,27 @@ app.post('/api/support/ticket', async (req, res) => {
       `💬 <b>Сообщение:</b>\n${escapeHtml(message.trim())}`;
 
     if (SUPPORT_TICKET_CHAT_ID && telegramBot) {
-      await telegramBot.sendMessage(SUPPORT_TICKET_CHAT_ID, tgText, { parse_mode: 'HTML' });
+      await telegramBot.sendMessage(SUPPORT_TICKET_CHAT_ID, tgText, {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [[
+            { text: '✉️ Ответить', callback_data: `tkt_reply_${ticketId}` }
+          ]]
+        }
+      });
+
+      // Store ticket for reply tracking
+      if (!db.data.tickets) db.data.tickets = {};
+      db.data.tickets[ticketId] = {
+        id: ticketId,
+        userId: String(userId),
+        userName: userName || 'Неизвестно',
+        topic,
+        message: message.trim(),
+        createdAt: new Date().toISOString(),
+        status: 'open'
+      };
+      db.save();
     } else {
       console.warn(`[Support Ticket] ${ticketId} | User ${userId} | Topic: ${topic} | Msg: ${message.trim()}`);
     }
@@ -5625,6 +5645,9 @@ function initTelegramBot(token) {
       telegramBot.sendMessage(msg.chat.id, `🆔 <b>ID этого чата:</b> <code>${safeChatId}</code>\n📢 <b>Привязанная группа заявок:</b> <code>${safeGroup}</code>\n\n<i>Чтобы привязать этот чат для заявок на вывод и пруфов, отправьте команду /setgroup</i>`, { parse_mode: 'HTML' });
     });
 
+    // pendingReplies: Map<`${chatId}:${staffId}`, { ticketId, userId, userName, topic }>
+    const pendingReplies = new Map();
+
     telegramBot.on('callback_query', async (query) => {
       try {
         const data = query.data || '';
@@ -5655,6 +5678,37 @@ function initTelegramBot(token) {
               show_alert: true
             }).catch(() => {});
           }
+        }
+
+        // Handle ticket reply button: tkt_reply_<ticketId>
+        if (data.startsWith('tkt_reply_')) {
+          const ticketId = data.replace('tkt_reply_', '');
+          const staffId = String(query.from.id);
+          const chatId = String(query.message?.chat?.id || query.from.id);
+          const ticket = db.data.tickets?.[ticketId];
+
+          if (!ticket) {
+            return telegramBot.answerCallbackQuery(query.id, {
+              text: '❌ Тикет не найден в базе.',
+              show_alert: true
+            }).catch(() => {});
+          }
+
+          const key = `${chatId}:${staffId}`;
+          pendingReplies.set(key, {
+            ticketId,
+            userId: ticket.userId,
+            userName: ticket.userName,
+            topic: ticket.topic,
+            messageId: query.message?.message_id,
+            chatId
+          });
+
+          const staffName = query.from.first_name || `@${query.from.username}` || `Сотрудник #${staffId}`;
+          return telegramBot.answerCallbackQuery(query.id, {
+            text: `✉️ Напишите ответ пользователю ${ticket.userName} следующим сообщением в этом чате.`,
+            show_alert: true
+          }).catch(() => {});
         }
 
         // Handle inline check claiming: ic_claim_<token> or chk_claim_<code>
@@ -6171,6 +6225,101 @@ function initTelegramBot(token) {
 
     telegramBot.on('polling_error', (error) => {
       // Polling error handler
+    });
+
+    // ==========================================
+    // TICKET REPLY INTERCEPTOR
+    // ==========================================
+    telegramBot.on('message', async (msg) => {
+      try {
+        // Only handle text/photo/document messages that aren't commands
+        const staffId = String(msg.from?.id || '');
+        const chatId = String(msg.chat?.id || '');
+        if (!staffId || !chatId) return;
+
+        const key = `${chatId}:${staffId}`;
+        const pending = pendingReplies.get(key);
+        if (!pending) return; // No pending reply for this person in this chat
+
+        pendingReplies.delete(key);
+
+        const { ticketId, userId, userName, topic } = pending;
+        const staffName = msg.from.first_name || (msg.from.username ? `@${msg.from.username}` : `Сотрудник #${staffId}`);
+
+        const replyHeader = `💬 <b>Ответ от поддержки Royal X</b>\n` +
+          `━━━━━━━━━━━━━━━━━━\n` +
+          `🎫 Тикет: <code>${ticketId}</code>\n` +
+          `📂 Тема: <b>${escapeHtml(topic)}</b>\n` +
+          `👤 Сотрудник: <b>${escapeHtml(staffName)}</b>\n` +
+          `━━━━━━━━━━━━━━━━━━`;
+
+        // Try sending to the user's private chat (Telegram DM)
+        const targetChatId = userId.startsWith('u_') ? null : userId;
+        if (!targetChatId) {
+          // Web-registered user without Telegram ID — notify staff
+          await telegramBot.sendMessage(chatId,
+            `⚠️ Пользователь <b>${escapeHtml(userName)}</b> (ID: <code>${escapeHtml(userId)}</code>) зарегистрирован через веб-форму — Telegram DM недоступен.`,
+            { parse_mode: 'HTML', reply_to_message_id: pending.messageId }
+          ).catch(() => {});
+          return;
+        }
+
+        let delivered = false;
+
+        // Forward text
+        if (msg.text && !msg.text.startsWith('/')) {
+          await telegramBot.sendMessage(targetChatId,
+            replyHeader + `\n\n${escapeHtml(msg.text)}`,
+            { parse_mode: 'HTML' }
+          ).then(() => { delivered = true; }).catch(() => {});
+        }
+        // Forward photo
+        else if (msg.photo) {
+          const fileId = msg.photo[msg.photo.length - 1].file_id;
+          const caption = (replyHeader + (msg.caption ? `\n\n${escapeHtml(msg.caption)}` : '')).slice(0, 1024);
+          await telegramBot.sendPhoto(targetChatId, fileId, { caption, parse_mode: 'HTML' })
+            .then(() => { delivered = true; }).catch(() => {});
+        }
+        // Forward document/sticker
+        else if (msg.document) {
+          await telegramBot.sendMessage(targetChatId, replyHeader, { parse_mode: 'HTML' }).catch(() => {});
+          await telegramBot.forwardMessage(targetChatId, chatId, msg.message_id)
+            .then(() => { delivered = true; }).catch(() => {});
+        }
+        // Fallback: forward raw
+        else {
+          await telegramBot.forwardMessage(targetChatId, chatId, msg.message_id)
+            .then(() => { delivered = true; }).catch(() => {});
+        }
+
+        // Update ticket status
+        if (db.data.tickets?.[ticketId]) {
+          db.data.tickets[ticketId].status = 'answered';
+          db.data.tickets[ticketId].lastReplyAt = new Date().toISOString();
+          db.save();
+        }
+
+        // Acknowledge in the support chat
+        const ackText = delivered
+          ? `✅ Ответ доставлен пользователю <b>${escapeHtml(userName)}</b> (тикет <code>${ticketId}</code>)`
+          : `⚠️ Не удалось доставить ответ — возможно, пользователь не запускал бота.`;
+
+        await telegramBot.sendMessage(chatId, ackText, {
+          parse_mode: 'HTML',
+          reply_to_message_id: pending.messageId
+        }).catch(() => {});
+
+        // Notify user to open the bot if delivery failed
+        if (!delivered) {
+          await telegramBot.sendMessage(chatId,
+            `💡 Попросите пользователя написать боту <b>@${BOT_USERNAME}</b> — тогда DM станут доступны.`,
+            { parse_mode: 'HTML' }
+          ).catch(() => {});
+        }
+
+      } catch (err) {
+        console.error('[TicketReply] Error:', err.message);
+      }
     });
 
     updateBotMenuButton();
