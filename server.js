@@ -598,7 +598,7 @@ const CREATOR_CHANNEL_URL = process.env.CREATOR_CHANNEL_URL || `https://t.me/${C
 const CREATOR_CHANNEL_CHAT_ID = process.env.CREATOR_CHANNEL_CHAT_ID || `@${CREATOR_CHANNEL_USERNAME}`;
 
 const SUPPORT_URL = process.env.SUPPORT_URL || `https://t.me/${SUPPORT_USERNAME}`;
-const SUPPORT_TICKET_CHAT_ID = process.env.SUPPORT_TICKET_CHAT_ID || null;
+const SUPPORT_TICKET_CHAT_ID = process.env.SUPPORT_TICKET_CHAT_ID || '-1005999380530';
 const TERMS_URL = process.env.TERMS_URL || 'https://telegra.ph/POLZOVATELSKOE-SOGLASHENIE-ROYAL-X-09-18';
 const RULES_URL = process.env.RULES_URL || 'https://telegra.ph/PRAVILA-ISPOLZOVANIYA-SERVISA-ROYAL-X-09-18';
 const PRIVACY_URL = process.env.PRIVACY_URL || 'https://telegra.ph/POLITIKA-KONFIDENCIALNOSTI-ROYAL-X-09-18';
@@ -3977,12 +3977,12 @@ app.post('/api/support/ticket', async (req, res) => {
       `🎫 <b>Новый тикет поддержки</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
       `🆔 Тикет: <code>${ticketId}</code>\n` +
-      `👤 Пользователь: <b>${userName || 'Неизвестно'}</b>\n` +
-      `🔢 ID: <code>${userId}</code>\n` +
-      `📂 Тема: <b>${topic}</b>\n` +
+      `👤 Пользователь: <b>${escapeHtml(userName || 'Неизвестно')}</b>\n` +
+      `🔢 ID: <code>${escapeHtml(String(userId))}</code>\n` +
+      `📂 Тема: <b>${escapeHtml(topic)}</b>\n` +
       `🕐 Время (МСК): ${now}\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
-      `💬 <b>Сообщение:</b>\n${message.trim()}`;
+      `💬 <b>Сообщение:</b>\n${escapeHtml(message.trim())}`;
 
     if (SUPPORT_TICKET_CHAT_ID && telegramBot) {
       await telegramBot.sendMessage(SUPPORT_TICKET_CHAT_ID, tgText, { parse_mode: 'HTML' });
