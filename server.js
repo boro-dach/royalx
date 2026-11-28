@@ -1647,6 +1647,13 @@ class DatabaseManager {
     };
   }
 
+  findUserByTelegramId(tgId) {
+    const sId = String(tgId || '').trim();
+    if (!sId) return null;
+    if (this.data.users[sId]) return this.data.users[sId];
+    return Object.values(this.data.users).find(u => String(u.telegramId || '') === sId) || null;
+  }
+
   getUser(userId, defaultName = 'Пользователь') {
     const id = String(userId || '3982051');
     if (!this.data.users[id]) {
@@ -5652,8 +5659,10 @@ function initTelegramBot(token) {
 
         // Handle inline check claiming: ic_claim_<token> or chk_claim_<code>
         if (data.startsWith('ic_claim_') || data.startsWith('chk_claim_')) {
-          const claimerId = String(query.from.id);
-          const claimerName = query.from.first_name || (query.from.username ? `@${query.from.username}` : `Игрок #${claimerId}`);
+          const tgClaimerId = String(query.from.id);
+          const claimerName = query.from.first_name || (query.from.username ? `@${query.from.username}` : `Игрок #${tgClaimerId}`);
+          const claimerUser = db.findUserByTelegramId(tgClaimerId) || db.getUser(tgClaimerId, claimerName);
+          const claimerId = String(claimerUser.id);
 
           if (!db.data.pendingInlineChecks) db.data.pendingInlineChecks = {};
           let checkCode = null;
@@ -5920,11 +5929,13 @@ function initTelegramBot(token) {
     // ==========================================
     telegramBot.on('inline_query', async (query) => {
       try {
-        const userId = String(query.from.id);
+        const tgUserId = String(query.from.id);
         const firstName = query.from.first_name || (query.from.username ? `@${query.from.username}` : 'Игрок');
-        const user = db.getUser(userId, firstName);
+        const user = db.findUserByTelegramId(tgUserId) || db.getUser(tgUserId, firstName);
+        const userId = String(user.id);
         const balance = Number(user.balance || 0);
         const rawQ = (query.query || '').trim();
+        console.log(`[InlineQuery] tgId=${tgUserId} (@${query.from.username || ''}) -> user=${userId} bal=$${balance.toFixed(2)} q="${rawQ}"`);
 
         if (!db.data.pendingInlineChecks) db.data.pendingInlineChecks = {};
 
