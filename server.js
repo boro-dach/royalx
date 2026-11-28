@@ -3963,66 +3963,245 @@ ${safeAddr ? `📍 <b>Адрес кошелька:</b> <code>${safeAddr}</code>\
 });
 
 // ==========================================
-// SUPPORT TICKETS
+// SUPPORT TICKETS (IN-APP CHAT SYSTEM)
 // ==========================================
+function normalizeTicket(t) {
+  if (!t) return null;
+  if (!Array.isArray(t.messages)) {
+    t.messages = t.message ? [{
+      id: `msg_${Date.now()}`,
+      sender: 'user',
+      senderId: String(t.userId || ''),
+      senderName: t.userName || 'Игрок',
+      text: t.message,
+      createdAt: t.createdAt || new Date().toISOString()
+    }] : [];
+  }
+  if (!t.updatedAt) t.updatedAt = t.lastReplyAt || t.createdAt || new Date().toISOString();
+  if (typeof t.unreadByUser !== 'number') t.unreadByUser = 0;
+  if (typeof t.unreadByAdmin !== 'number') t.unreadByAdmin = t.status === 'open' ? 1 : 0;
+  return t;
+}
+
+// Create new ticket
 app.post('/api/support/ticket', async (req, res) => {
   try {
-    const { userId, userName, topic, message } = req.body;
-    if (!userId || !topic || !message) {
+    const effectiveUserId = String(req.userId || req.body?.userId || '').trim();
+    const { userName, topic, message } = req.body || {};
+    if (!effectiveUserId || effectiveUserId === '—' || !topic || !message) {
       return res.status(400).json({ success: false, error: 'Не заполнены обязательные поля' });
     }
-    if (!message.trim() || message.trim().length < 10) {
-      return res.status(400).json({ success: false, error: 'Сообщение слишком короткое (минимум 10 символов)' });
+    const cleanMsg = String(message).trim();
+    if (cleanMsg.length < 3) {
+      return res.status(400).json({ success: false, error: 'Сообщение слишком короткое (минимум 3 символа)' });
     }
-    if (message.trim().length > 1000) {
-      return res.status(400).json({ success: false, error: 'Сообщение слишком длинное (максимум 1000 символов)' });
+    if (cleanMsg.length > 2000) {
+      return res.status(400).json({ success: false, error: 'Сообщение слишком длинное (максимум 2000 символов)' });
     }
 
+    const user = db.getUser(effectiveUserId, userName || 'Игрок');
+    const displayName = userName || user.name || 'Игрок';
     const ticketId = `TKT-${Date.now().toString(36).toUpperCase()}`;
-    const now = new Date().toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' });
+    const nowIso = new Date().toISOString();
 
-    const tgText =
-      `🎫 <b>Новый тикет поддержки</b>\n` +
-      `━━━━━━━━━━━━━━━━━━\n` +
-      `🆔 Тикет: <code>${ticketId}</code>\n` +
-      `👤 Пользователь: <b>${escapeHtml(userName || 'Неизвестно')}</b>\n` +
-      `🔢 ID: <code>${escapeHtml(String(userId))}</code>\n` +
-      `📂 Тема: <b>${escapeHtml(topic)}</b>\n` +
-      `🕐 Время (МСК): ${now}\n` +
-      `━━━━━━━━━━━━━━━━━━\n` +
-      `💬 <b>Сообщение:</b>\n${escapeHtml(message.trim())}`;
-
-    if (SUPPORT_TICKET_CHAT_ID && telegramBot) {
-      await telegramBot.sendMessage(SUPPORT_TICKET_CHAT_ID, tgText, {
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [[
-            { text: '✉️ Ответить', callback_data: `tkt_reply_${ticketId}` }
-          ]]
+    if (!db.data.tickets) db.data.tickets = {};
+    const ticket = {
+      id: ticketId,
+      userId: String(user.id),
+      userName: displayName,
+      topic: String(topic).trim(),
+      message: cleanMsg,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      status: 'open',
+      unreadByUser: 0,
+      unreadByAdmin: 1,
+      messages: [
+        {
+          id: `msg_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+          sender: 'user',
+          senderId: String(user.id),
+          senderName: displayName,
+          text: cleanMsg,
+          createdAt: nowIso
         }
-      });
+      ]
+    };
 
-      // Store ticket for reply tracking
-      if (!db.data.tickets) db.data.tickets = {};
-      db.data.tickets[ticketId] = {
-        id: ticketId,
-        userId: String(userId),
-        userName: userName || 'Неизвестно',
-        topic,
-        message: message.trim(),
-        createdAt: new Date().toISOString(),
-        status: 'open'
-      };
-      db.save();
-    } else {
-      console.warn(`[Support Ticket] ${ticketId} | User ${userId} | Topic: ${topic} | Msg: ${message.trim()}`);
-    }
+    db.data.tickets[ticketId] = ticket;
+    db.save();
 
-    return res.json({ success: true, ticketId });
+    return res.json({ success: true, ticketId, ticket });
   } catch (err) {
     console.error('[Support Ticket] Error:', err.message);
     return res.status(500).json({ success: false, error: 'Внутренняя ошибка сервера' });
   }
+});
+
+// Get current user's tickets
+app.get('/api/support/my-tickets', (req, res) => {
+  const userId = String(req.userId || '');
+  if (!userId) return res.status(401).json({ success: false, error: 'Требуется авторизация' });
+
+  const all = Object.values(db.data.tickets || {});
+  const mine = all
+    .map(normalizeTicket)
+    .filter(t => String(t.userId) === userId)
+    .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+
+  res.json({ success: true, tickets: mine });
+});
+
+// Get single ticket (user or staff)
+app.get('/api/support/ticket/:id', (req, res) => {
+  const userId = String(req.userId || '');
+  if (!userId) return res.status(401).json({ success: false, error: 'Требуется авторизация' });
+
+  const ticket = normalizeTicket(db.data.tickets?.[req.params.id]);
+  if (!ticket) return res.status(404).json({ success: false, error: 'Тикет не найден' });
+
+  const isStaff = db.isAgent(userId);
+  if (String(ticket.userId) !== userId && !isStaff) {
+    return res.status(403).json({ success: false, error: 'Нет доступа к этому тикету' });
+  }
+
+  let changed = false;
+  if (String(ticket.userId) === userId && ticket.unreadByUser > 0) {
+    ticket.unreadByUser = 0;
+    changed = true;
+  }
+  if (isStaff && String(ticket.userId) !== userId && ticket.unreadByAdmin > 0) {
+    ticket.unreadByAdmin = 0;
+    changed = true;
+  }
+  if (changed) db.save();
+
+  res.json({ success: true, ticket });
+});
+
+// User sends a message in their ticket
+app.post('/api/support/ticket/:id/reply', (req, res) => {
+  const userId = String(req.userId || '');
+  if (!userId) return res.status(401).json({ success: false, error: 'Требуется авторизация' });
+
+  const ticket = normalizeTicket(db.data.tickets?.[req.params.id]);
+  if (!ticket) return res.status(404).json({ success: false, error: 'Тикет не найден' });
+  if (String(ticket.userId) !== userId) {
+    return res.status(403).json({ success: false, error: 'Нет доступа к этому тикету' });
+  }
+  if (ticket.status === 'closed') {
+    return res.status(400).json({ success: false, error: 'Тикет закрыт. Создайте новое обращение.' });
+  }
+
+  const text = String(req.body?.text || '').trim();
+  if (!text) return res.status(400).json({ success: false, error: 'Введите сообщение' });
+  if (text.length > 2000) return res.status(400).json({ success: false, error: 'Сообщение слишком длинное (макс. 2000 символов)' });
+
+  const user = db.getUser(userId);
+  const nowIso = new Date().toISOString();
+  const msg = {
+    id: `msg_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    sender: 'user',
+    senderId: userId,
+    senderName: user.name || ticket.userName || 'Игрок',
+    text,
+    createdAt: nowIso
+  };
+
+  ticket.messages.push(msg);
+  ticket.updatedAt = nowIso;
+  ticket.status = 'open';
+  ticket.unreadByAdmin = (ticket.unreadByAdmin || 0) + 1;
+  db.save();
+
+  res.json({ success: true, ticket, message: msg });
+});
+
+// Admin / Staff: list all tickets
+app.get('/api/admin/tickets', (req, res) => {
+  const adminId = String(req.userId || '');
+  if (!adminId || !db.isAgent(adminId)) {
+    return res.status(403).json({ success: false, error: 'Доступ запрещён' });
+  }
+
+  const filter = req.query.status || 'all';
+  let tickets = Object.values(db.data.tickets || {}).map(normalizeTicket);
+  if (filter !== 'all') {
+    tickets = tickets.filter(t => t.status === filter);
+  }
+  tickets.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+
+  res.json({ success: true, tickets });
+});
+
+// Admin / Staff: reply in ticket chat
+app.post('/api/admin/tickets/:id/reply', (req, res) => {
+  const adminId = String(req.userId || '');
+  if (!adminId || !db.isAgent(adminId)) {
+    return res.status(403).json({ success: false, error: 'Доступ запрещён' });
+  }
+
+  const ticket = normalizeTicket(db.data.tickets?.[req.params.id]);
+  if (!ticket) return res.status(404).json({ success: false, error: 'Тикет не найден' });
+
+  const text = String(req.body?.text || '').trim();
+  if (!text) return res.status(400).json({ success: false, error: 'Введите текст ответа' });
+  if (text.length > 2000) return res.status(400).json({ success: false, error: 'Ответ слишком длинный (макс. 2000 символов)' });
+
+  const staffUser = db.getUser(adminId);
+  const staffName = req.body?.staffName || staffUser.name || 'Поддержка';
+  const nowIso = new Date().toISOString();
+
+  const msg = {
+    id: `msg_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    sender: 'admin',
+    senderId: adminId,
+    senderName: staffName,
+    text,
+    createdAt: nowIso
+  };
+
+  ticket.messages.push(msg);
+  ticket.updatedAt = nowIso;
+  ticket.status = 'answered';
+  ticket.unreadByUser = (ticket.unreadByUser || 0) + 1;
+  ticket.unreadByAdmin = 0;
+  db.save();
+
+  // Gently notify user in Telegram DM if possible
+  const userObj = db.data.users?.[ticket.userId];
+  const tgTarget = userObj?.telegramId || (!String(ticket.userId).startsWith('u_') ? ticket.userId : null);
+  if (telegramBot && tgTarget) {
+    telegramBot.sendMessage(
+      tgTarget,
+      `💬 <b>Новый ответ от поддержки Royal X</b>\n🎫 Тикет: <code>${ticket.id}</code>\n📂 Тема: <b>${escapeHtml(ticket.topic)}</b>\n\n<i>Откройте раздел «Поддержка» в приложении, чтобы прочитать ответ и продолжить диалог.</i>`,
+      { parse_mode: 'HTML' }
+    ).catch(() => {});
+  }
+
+  res.json({ success: true, ticket, message: msg });
+});
+
+// Admin / Staff: update ticket status (open / answered / closed)
+app.post('/api/admin/tickets/:id/status', (req, res) => {
+  const adminId = String(req.userId || '');
+  if (!adminId || !db.isAgent(adminId)) {
+    return res.status(403).json({ success: false, error: 'Доступ запрещён' });
+  }
+
+  const ticket = normalizeTicket(db.data.tickets?.[req.params.id]);
+  if (!ticket) return res.status(404).json({ success: false, error: 'Тикет не найден' });
+
+  const status = String(req.body?.status || '');
+  if (!['open', 'answered', 'closed'].includes(status)) {
+    return res.status(400).json({ success: false, error: 'Некорректный статус' });
+  }
+
+  ticket.status = status;
+  ticket.updatedAt = new Date().toISOString();
+  db.save();
+
+  res.json({ success: true, ticket });
 });
 
 // ==========================================

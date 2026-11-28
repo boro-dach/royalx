@@ -99,6 +99,14 @@ export default function AdminModal() {
   const [newModeratorId, setNewModeratorId] = useState('');
   const [newAgentId, setNewAgentId] = useState('');
 
+  // Support Tickets state
+  const [ticketsList, setTicketsList] = useState<any[]>([]);
+  const [isLoadingTickets, setIsLoadingTickets] = useState(false);
+  const [ticketsFilter, setTicketsFilter] = useState('all'); // 'all' | 'open' | 'answered' | 'closed'
+  const [selectedTicket, setSelectedTicket] = useState<any>(null);
+  const [adminTicketReply, setAdminTicketReply] = useState('');
+  const [isSendingTicketReply, setIsSendingTicketReply] = useState(false);
+
   const currentAdminId = tgUser?.id || '';
   const { current: currentRank } = getCurrentRankInfo();
 
@@ -603,6 +611,92 @@ export default function AdminModal() {
     }
   }, [proofsFilter, activeTab, isAdminAuthed]);
 
+  const loadTickets = async (silent = false) => {
+    if (!silent) setIsLoadingTickets(true);
+    try {
+      const res = await fetch(`/api/admin/tickets?status=${ticketsFilter}`, { headers: getAuthHeaders() });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) setTicketsList(data.tickets || []);
+      }
+    } catch (e) { console.warn('Failed to load tickets:', e); }
+    finally { if (!silent) setIsLoadingTickets(false); }
+  };
+
+  const openAdminTicketChat = async (ticketId: string) => {
+    try {
+      const res = await fetch(`/api/support/ticket/${ticketId}`, { headers: getAuthHeaders() });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          setSelectedTicket(data.ticket);
+          loadTickets(true);
+        }
+      }
+    } catch (e) { showToast('Ошибка загрузки тикета', true); }
+  };
+
+  const handleAdminTicketReply = async () => {
+    if (!selectedTicket?.id || !adminTicketReply.trim() || isSendingTicketReply) return;
+    setIsSendingTicketReply(true);
+    try {
+      const res = await fetch(`/api/admin/tickets/${selectedTicket.id}/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          text: adminTicketReply.trim(),
+          staffName: tgUser?.first_name || 'Поддержка'
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setSelectedTicket(data.ticket);
+        setAdminTicketReply('');
+        loadTickets(true);
+      } else {
+        showToast(data.error || 'Ошибка отправки', true);
+      }
+    } catch (e) { showToast('Ошибка сети', true); }
+    finally { setIsSendingTicketReply(false); }
+  };
+
+  const handleAdminTicketStatus = async (ticketId: string, status: string) => {
+    try {
+      const res = await fetch(`/api/admin/tickets/${ticketId}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ status })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setSelectedTicket(data.ticket);
+        loadTickets(true);
+        showToast(status === 'closed' ? '🔒 Тикет закрыт' : '🟢 Тикет открыт');
+      }
+    } catch (e) { showToast('Ошибка изменения статуса', true); }
+  };
+
+  useEffect(() => {
+    if (isAdminAuthed && activeTab === 'tickets') {
+      loadTickets();
+    }
+  }, [ticketsFilter, activeTab, isAdminAuthed]);
+
+  // Poll active admin ticket chat every 4s
+  useEffect(() => {
+    if (!isAdminAuthed || activeTab !== 'tickets' || !selectedTicket?.id) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/support/ticket/${selectedTicket.id}`, { headers: getAuthHeaders() });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.success) setSelectedTicket(data.ticket);
+        }
+      } catch (e) {}
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [isAdminAuthed, activeTab, selectedTicket?.id]);
+
   const loadRoles = async () => {
     setIsLoadingRoles(true);
     try {
@@ -810,6 +904,13 @@ export default function AdminModal() {
                   style={{ whiteSpace: 'nowrap' }}
                 >
                   🎬 Пруфы
+                </button>
+                <button 
+                  className={`admin-tab-btn ${activeTab === 'tickets' ? 'active' : ''}`}
+                  onClick={() => { setActiveTab('tickets'); setSelectedTicket(null); loadTickets(); }}
+                  style={{ whiteSpace: 'nowrap' }}
+                >
+                  🎫 Тикеты{ticketsList.filter(t => t.unreadByAdmin > 0 || t.status === 'open').length > 0 ? ` (${ticketsList.filter(t => t.unreadByAdmin > 0 || t.status === 'open').length})` : ''}
                 </button>
                 <button 
                   className={`admin-tab-btn ${activeTab === 'roles' ? 'active' : ''}`}
@@ -2670,6 +2771,167 @@ export default function AdminModal() {
                         <div>👮 Модератор — выводы, пруфы, просмотр пользователей</div>
                         <div>🎧 Агент поддержки — только просмотр обращений</div>
                       </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* TAB: SUPPORT TICKETS CHAT */}
+              {activeTab === 'tickets' && (
+                <div className="admin-section">
+                  {selectedTicket ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      {/* Chat Header */}
+                      <div style={{
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
+                        padding: '10px 12px', background: 'rgba(255,255,255,0.04)', borderRadius: '12px'
+                      }}>
+                        <button className="preset-btn" style={{ padding: '5px 10px', fontSize: '11px', width: 'auto' }}
+                          onClick={() => { setSelectedTicket(null); loadTickets(); }}>
+                          ← Назад
+                        </button>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {selectedTicket.userName} ({selectedTicket.userId})
+                          </div>
+                          <div style={{ fontSize: '10.5px', color: '#8a8f99' }}>
+                            {selectedTicket.topic} · {selectedTicket.id}
+                          </div>
+                        </div>
+                        {selectedTicket.status !== 'closed' ? (
+                          <button className="preset-btn" style={{ padding: '5px 10px', fontSize: '11px', width: 'auto', color: '#ff4d4d' }}
+                            onClick={() => handleAdminTicketStatus(selectedTicket.id, 'closed')}>
+                            🔒 Закрыть
+                          </button>
+                        ) : (
+                          <button className="preset-btn" style={{ padding: '5px 10px', fontSize: '11px', width: 'auto', color: '#00e699' }}
+                            onClick={() => handleAdminTicketStatus(selectedTicket.id, 'open')}>
+                            🔓 Открыть
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Messages list */}
+                      <div style={{
+                        display: 'flex', flexDirection: 'column', gap: '8px',
+                        maxHeight: '340px', overflowY: 'auto', padding: '6px 4px',
+                        background: 'rgba(0,0,0,0.2)', borderRadius: '12px'
+                      }}>
+                        {(selectedTicket.messages || []).map((m: any) => {
+                          const isAdminMsg = m.sender === 'admin';
+                          return (
+                            <div key={m.id} style={{
+                              display: 'flex', flexDirection: 'column',
+                              alignItems: isAdminMsg ? 'flex-end' : 'flex-start'
+                            }}>
+                              <div style={{
+                                maxWidth: '85%', padding: '8px 12px', borderRadius: '12px',
+                                background: isAdminMsg ? 'rgba(0,230,153,0.16)' : 'rgba(255,255,255,0.07)',
+                                border: isAdminMsg ? '1px solid rgba(0,230,153,0.35)' : '1px solid rgba(255,255,255,0.1)',
+                                color: '#fff', fontSize: '12.5px', lineHeight: '1.4', whiteSpace: 'pre-wrap', wordBreak: 'break-word'
+                              }}>
+                                <div style={{ fontSize: '10px', fontWeight: 700, color: isAdminMsg ? '#00e699' : '#ffcc00', marginBottom: '2px' }}>
+                                  {isAdminMsg ? `🛡 ${m.senderName || 'Поддержка'}` : `👤 ${m.senderName || selectedTicket.userName}`}
+                                </div>
+                                {m.text}
+                                <div style={{ fontSize: '9.5px', color: 'rgba(255,255,255,0.45)', textAlign: 'right', marginTop: '3px' }}>
+                                  {new Date(m.createdAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Reply input */}
+                      <div className="admin-row" style={{ gap: '8px' }}>
+                        <input
+                          type="text"
+                          className="promo-input"
+                          style={{ flex: 1 }}
+                          placeholder="Ответ пользователю..."
+                          value={adminTicketReply}
+                          onChange={e => setAdminTicketReply(e.target.value)}
+                          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleAdminTicketReply(); } }}
+                        />
+                        <button
+                          className="banner-btn"
+                          style={{ width: 'auto', padding: '10px 16px', borderRadius: '12px', opacity: (isSendingTicketReply || !adminTicketReply.trim()) ? 0.5 : 1 }}
+                          disabled={isSendingTicketReply || !adminTicketReply.trim()}
+                          onClick={handleAdminTicketReply}
+                        >
+                          {isSendingTicketReply ? '...' : 'Отправить'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="admin-section-title">🎫 Тикеты поддержки</div>
+                      <div style={{ display: 'flex', gap: '6px', marginBottom: '12px', flexWrap: 'wrap' }}>
+                        {[
+                          { id: 'all', label: 'Все' },
+                          { id: 'open', label: '🟢 Открытые' },
+                          { id: 'answered', label: '💬 Отвеченные' },
+                          { id: 'closed', label: '🔒 Закрытые' }
+                        ].map(f => (
+                          <button
+                            key={f.id}
+                            className={`preset-btn ${ticketsFilter === f.id ? 'active' : ''}`}
+                            style={{ padding: '5px 10px', fontSize: '11px', width: 'auto' }}
+                            onClick={() => setTicketsFilter(f.id)}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                        <button className="preset-btn" style={{ padding: '5px 10px', fontSize: '11px', marginLeft: 'auto', width: 'auto' }} onClick={() => loadTickets()}>
+                          🔄 Обновить
+                        </button>
+                      </div>
+
+                      {isLoadingTickets ? (
+                        <div style={{ textAlign: 'center', color: '#8a8f99', padding: '20px' }}>Загрузка...</div>
+                      ) : ticketsList.length === 0 ? (
+                        <div style={{ textAlign: 'center', color: '#8a8f99', padding: '20px', fontSize: '13px' }}>Тикетов не найдено</div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          {ticketsList.map(t => {
+                            const lastMsg = t.messages?.[t.messages.length - 1];
+                            return (
+                              <div
+                                key={t.id}
+                                className="admin-card-simple"
+                                onClick={() => openAdminTicketChat(t.id)}
+                                style={{
+                                  cursor: 'pointer',
+                                  borderColor: t.unreadByAdmin > 0 ? 'rgba(0,230,153,0.45)' : t.status === 'open' ? 'rgba(255,204,0,0.3)' : 'rgba(255,255,255,0.08)'
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                                  <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#fff' }}>
+                                    {t.userName} <span style={{ fontSize: '11px', color: '#8a8f99', fontWeight: 400 }}>ID: {t.userId}</span>
+                                  </div>
+                                  <span style={{
+                                    fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '6px',
+                                    background: t.status === 'answered' ? 'rgba(0,230,153,0.18)' : t.status === 'closed' ? 'rgba(255,255,255,0.08)' : 'rgba(255,204,0,0.18)',
+                                    color: t.status === 'answered' ? '#00e699' : t.status === 'closed' ? '#8a8f99' : '#ffcc00'
+                                  }}>
+                                    {t.status === 'answered' ? '💬 Отвечен' : t.status === 'closed' ? '🔒 Закрыт' : '🟢 Открыт'}
+                                    {t.unreadByAdmin > 0 ? ` (+${t.unreadByAdmin})` : ''}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: '11px', color: '#00e699', marginBottom: '4px' }}>
+                                  {t.topic} · <span style={{ color: '#8a8f99' }}>{t.id}</span>
+                                </div>
+                                {lastMsg && (
+                                  <div style={{ fontSize: '12px', color: '#c0c5d0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                    {lastMsg.sender === 'admin' ? '🛡 Поддержка: ' : '👤 '}{lastMsg.text}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
