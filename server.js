@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import TelegramBot from 'node-telegram-bot-api';
 import { spawn, execSync } from 'child_process';
 import fs from 'fs';
+import crypto from 'crypto';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { verifyInitData, hashPassword, verifyPassword, createSession, validateSession, destroySession, authMiddleware, adminMiddleware, normalizePhone, isValidPhone } from './auth.js';
@@ -5521,7 +5522,7 @@ function initTelegramBot(token) {
       const userId = String(msg.from.id);
       const startPayload = match && match[1] ? match[1].trim() : '';
 
-      if (startPayload) {
+      if (startPayload && startPayload !== 'checks' && !startPayload.startsWith('chk_')) {
         const refMatch = startPayload.match(/^ref_?(\w+)/);
         const refId = refMatch ? refMatch[1] : (startPayload !== userId ? startPayload : null);
         if (refId && refId !== userId) {
@@ -5649,6 +5650,147 @@ function initTelegramBot(token) {
           }
         }
 
+        // Handle inline check claiming: ic_claim_<token> or chk_claim_<code>
+        if (data.startsWith('ic_claim_') || data.startsWith('chk_claim_')) {
+          const claimerId = String(query.from.id);
+          const claimerName = query.from.first_name || (query.from.username ? `@${query.from.username}` : `Игрок #${claimerId}`);
+
+          if (!db.data.pendingInlineChecks) db.data.pendingInlineChecks = {};
+          let checkCode = null;
+          let pendingRef = null;
+
+          if (data.startsWith('ic_claim_')) {
+            const token = data.replace('ic_claim_', '');
+            pendingRef = db.data.pendingInlineChecks[token];
+            if (!pendingRef) {
+              return telegramBot.answerCallbackQuery(query.id, {
+                text: '❌ Чек не найден или срок его действия истёк.',
+                show_alert: true
+              }).catch(() => {});
+            }
+
+            if (String(pendingRef.creatorId) === claimerId) {
+              const existingCheck = pendingRef.checkCode ? db.data.checks?.[pendingRef.checkCode] : null;
+              const infoText = existingCheck
+                ? `ℹ️ Это ваш чек ${existingCheck.code}. Осталось активаций: ${existingCheck.usesLeft} из ${existingCheck.maxUses}.`
+                : `ℹ️ Это ваш чек на $${(pendingRef.amount * pendingRef.maxUses).toFixed(2)}. Другие участники чата могут нажать кнопку, чтобы забрать его!`;
+              return telegramBot.answerCallbackQuery(query.id, {
+                text: infoText,
+                show_alert: true
+              }).catch(() => {});
+            }
+
+            if (!pendingRef.checkCode) {
+              const created = db.createCheck(pendingRef.creatorId, {
+                amount: pendingRef.amount,
+                maxUses: pendingRef.maxUses,
+                description: pendingRef.description
+              });
+              if (!created.success) {
+                if (query.inline_message_id) {
+                  telegramBot.editMessageText(`❌ <b>Чек недействителен</b>\n<i>${escapeHtml(created.error)}</i>`, {
+                    inline_message_id: query.inline_message_id,
+                    parse_mode: 'HTML',
+                    reply_markup: { inline_keyboard: [[{ text: '🚀 Открыть Royal X', url: `https://t.me/${BOT_USERNAME}` }]] }
+                  }).catch(() => {});
+                }
+                return telegramBot.answerCallbackQuery(query.id, {
+                  text: `❌ ${created.error}`,
+                  show_alert: true
+                }).catch(() => {});
+              }
+              pendingRef.checkCode = created.check.code;
+              db.save();
+              if (created.user) db.syncUserToSupabase(created.user);
+            }
+            checkCode = pendingRef.checkCode;
+          } else {
+            checkCode = data.replace('chk_claim_', '').trim().toUpperCase();
+          }
+
+          const checkBefore = db.data.checks?.[checkCode];
+          if (!checkBefore) {
+            return telegramBot.answerCallbackQuery(query.id, {
+              text: '❌ Чек не найден.',
+              show_alert: true
+            }).catch(() => {});
+          }
+
+          // Ensure claimer exists with their name before redeeming
+          db.getUser(claimerId, claimerName);
+          const redeemed = db.redeemCheck(claimerId, { code: checkCode });
+
+          if (!redeemed.success) {
+            if (query.inline_message_id && (!checkBefore.active || checkBefore.usesLeft <= 0)) {
+              const totalAmt = (checkBefore.amount * checkBefore.maxUses).toFixed(2);
+              telegramBot.editMessageText(
+                `✅ <b>Чек Royal X на $${totalAmt} полностью активирован!</b>\n` +
+                `👤 Отправитель: <b>${escapeHtml(checkBefore.creatorName || 'Игрок')}</b>` +
+                (checkBefore.description ? `\n💬 <i>${escapeHtml(checkBefore.description)}</i>` : ''),
+                {
+                  inline_message_id: query.inline_message_id,
+                  parse_mode: 'HTML',
+                  reply_markup: { inline_keyboard: [[{ text: '🚀 Открыть Royal X', url: `https://t.me/${BOT_USERNAME}` }]] }
+                }
+              ).catch(() => {});
+            }
+            return telegramBot.answerCallbackQuery(query.id, {
+              text: `❌ ${redeemed.error}`,
+              show_alert: true
+            }).catch(() => {});
+          }
+
+          if (redeemed.user) db.syncUserToSupabase(redeemed.user);
+
+          await telegramBot.answerCallbackQuery(query.id, {
+            text: `✅ Чек активирован! +$${redeemed.amount.toFixed(2)} зачислено на ваш баланс!`,
+            show_alert: true
+          }).catch(() => {});
+
+          const updatedCheck = db.data.checks?.[checkCode];
+          if (query.inline_message_id && updatedCheck) {
+            const totalAmt = (updatedCheck.amount * updatedCheck.maxUses).toFixed(2);
+            if (updatedCheck.usesLeft > 0) {
+              const cardText =
+                `💳 <b>Чек Royal X на $${updatedCheck.amount.toFixed(2)}</b>\n` +
+                `👤 От: <b>${escapeHtml(updatedCheck.creatorName || 'Игрок')}</b>\n` +
+                (updatedCheck.description ? `💬 <i>${escapeHtml(updatedCheck.description)}</i>\n` : '') +
+                `📊 Осталось активаций: <b>${updatedCheck.usesLeft} из ${updatedCheck.maxUses}</b>`;
+              const btnCb = pendingRef ? `ic_claim_${data.replace('ic_claim_', '')}` : `chk_claim_${checkCode}`;
+              telegramBot.editMessageText(cardText, {
+                inline_message_id: query.inline_message_id,
+                parse_mode: 'HTML',
+                reply_markup: {
+                  inline_keyboard: [[{
+                    text: `🎁 Забрать $${updatedCheck.amount.toFixed(2)} (${updatedCheck.usesLeft}/${updatedCheck.maxUses})`,
+                    callback_data: btnCb
+                  }]]
+                }
+              }).catch(() => {});
+            } else {
+              const doneText =
+                `✅ <b>Чек Royal X на $${totalAmt} активирован!</b>\n` +
+                `👤 От: <b>${escapeHtml(updatedCheck.creatorName || 'Игрок')}</b>\n` +
+                `🏆 Забрал: <b>${escapeHtml(claimerName)}</b>` +
+                (updatedCheck.description ? `\n💬 <i>${escapeHtml(updatedCheck.description)}</i>` : '');
+              telegramBot.editMessageText(doneText, {
+                inline_message_id: query.inline_message_id,
+                parse_mode: 'HTML',
+                reply_markup: { inline_keyboard: [[{ text: '🚀 Открыть Royal X', url: `https://t.me/${BOT_USERNAME}` }]] }
+              }).catch(() => {});
+            }
+          }
+
+          if (updatedCheck?.creatorId && String(updatedCheck.creatorId) !== claimerId) {
+            telegramBot.sendMessage(
+              updatedCheck.creatorId,
+              `🎁 Ваш чек <code>${checkCode}</code> на <b>$${redeemed.amount.toFixed(2)}</b> активировал <b>${escapeHtml(claimerName)}</b>!`,
+              { parse_mode: 'HTML' }
+            ).catch(() => {});
+          }
+          return;
+        }
+
         const adminId = String(query.from.id);
         const chatId = String(query.message?.chat?.id || '');
 
@@ -5770,6 +5912,249 @@ function initTelegramBot(token) {
         }
       } catch (err) {
         console.error('[CallbackQuery] Error:', err.message);
+      }
+    });
+
+    // ==========================================
+    // INLINE MODE: CHECKS (@rxcasbot <amount>)
+    // ==========================================
+    telegramBot.on('inline_query', async (query) => {
+      try {
+        const userId = String(query.from.id);
+        const firstName = query.from.first_name || (query.from.username ? `@${query.from.username}` : 'Игрок');
+        const user = db.getUser(userId, firstName);
+        const balance = Number(user.balance || 0);
+        const rawQ = (query.query || '').trim();
+
+        if (!db.data.pendingInlineChecks) db.data.pendingInlineChecks = {};
+
+        // Clean up stale unclaimed pending tokens (> 2 hours)
+        const nowMs = Date.now();
+        let cleaned = false;
+        for (const [k, v] of Object.entries(db.data.pendingInlineChecks)) {
+          if (!v.checkCode && nowMs - (v.createdAt || 0) > 2 * 60 * 60 * 1000) {
+            delete db.data.pendingInlineChecks[k];
+            cleaned = true;
+          }
+        }
+
+        const makeCheckArticle = ({ perUse, uses, description = '' }) => {
+          const totalCost = parseFloat((perUse * uses).toFixed(2));
+          const token = crypto.randomBytes(4).toString('hex');
+          db.data.pendingInlineChecks[token] = {
+            creatorId: userId,
+            creatorName: user.name || firstName,
+            amount: perUse,
+            maxUses: uses,
+            description: String(description || '').trim().slice(0, 120),
+            createdAt: nowMs,
+            checkCode: null
+          };
+
+          const title = uses > 1
+            ? `💳 Создать чек на $${totalCost.toFixed(2)} (${uses}×$${perUse.toFixed(2)})`
+            : `💳 Создать чек на $${perUse.toFixed(2)}`;
+          const desc = (description ? `«${description}» • ` : '') + `Баланс: $${balance.toFixed(2)} • Нажмите для отправки`;
+          const cardText =
+            `💳 <b>Чек Royal X на $${perUse.toFixed(2)}</b>\n` +
+            `👤 От: <b>${escapeHtml(user.name || firstName)}</b>\n` +
+            (description ? `💬 <i>${escapeHtml(description)}</i>\n` : '') +
+            `📊 Осталось активаций: <b>${uses} из ${uses}</b>`;
+
+          return {
+            type: 'article',
+            id: `ic_${token}`,
+            title,
+            description: desc,
+            input_message_content: {
+              message_text: cardText,
+              parse_mode: 'HTML'
+            },
+            reply_markup: {
+              inline_keyboard: [[{
+                text: uses > 1 ? `🎁 Забрать $${perUse.toFixed(2)} (${uses}/${uses})` : `🎁 Забрать $${perUse.toFixed(2)}`,
+                callback_data: `ic_claim_${token}`
+              }]]
+            }
+          };
+        };
+
+        const results = [];
+
+        // Case 1: User typed an existing check code (CHK-...)
+        if (/^CHK-[A-Z0-9]+$/i.test(rawQ)) {
+          const code = rawQ.toUpperCase();
+          const existing = db.data.checks?.[code];
+          if (existing && existing.active && existing.usesLeft > 0 && String(existing.creatorId) === userId) {
+            const cardText =
+              `💳 <b>Чек Royal X на $${existing.amount.toFixed(2)}</b>\n` +
+              `👤 От: <b>${escapeHtml(existing.creatorName || firstName)}</b>\n` +
+              (existing.description ? `💬 <i>${escapeHtml(existing.description)}</i>\n` : '') +
+              `📊 Осталось активаций: <b>${existing.usesLeft} из ${existing.maxUses}</b>`;
+            results.push({
+              type: 'article',
+              id: `chk_${code}`,
+              title: `📤 Отправить чек ${code} ($${existing.amount.toFixed(2)})`,
+              description: `Осталось активаций: ${existing.usesLeft} из ${existing.maxUses}`,
+              input_message_content: { message_text: cardText, parse_mode: 'HTML' },
+              reply_markup: {
+                inline_keyboard: [[{
+                  text: existing.maxUses > 1 ? `🎁 Забрать $${existing.amount.toFixed(2)} (${existing.usesLeft}/${existing.maxUses})` : `🎁 Забрать $${existing.amount.toFixed(2)}`,
+                  callback_data: `chk_claim_${code}`
+                }]]
+              }
+            });
+          }
+        }
+
+        // Case 2: Empty query -> show quick check creation cards
+        if (results.length === 0 && rawQ === '') {
+          const presets = [1, 5, 10, 25, 50].filter(v => balance >= v);
+          if (presets.length === 0 && balance >= 0.01) {
+            presets.push(parseFloat(balance.toFixed(2)));
+          }
+          for (const amt of presets) {
+            results.push(makeCheckArticle({ perUse: amt, uses: 1 }));
+          }
+
+          if (results.length === 0) {
+            results.push({
+              type: 'article',
+              id: 'ic_no_balance',
+              title: `💳 Создать чек • Баланс: $${balance.toFixed(2)}`,
+              description: 'Недостаточно средств. Нажмите кнопку «Создать чек в боте» выше для пополнения.',
+              input_message_content: {
+                message_text: `🎰 <b>Royal X</b> — играй и отправляй чеки друзьям прямо в Telegram!`,
+                parse_mode: 'HTML'
+              },
+              reply_markup: {
+                inline_keyboard: [[{ text: '🚀 Открыть Royal X', url: `https://t.me/${BOT_USERNAME}` }]]
+              }
+            });
+          } else {
+            results.push({
+              type: 'article',
+              id: 'ic_hint',
+              title: `✏️ Введите свою сумму: @${BOT_USERNAME} 2.5`,
+              description: `Формат: [сумма] [кол-во активаций] [комментарий] • Баланс: $${balance.toFixed(2)}`,
+              input_message_content: {
+                message_text: `💡 Для создания чека на любую сумму введите в поле ввода:\n<code>@${BOT_USERNAME} 5</code> или <code>@${BOT_USERNAME} 5 3 Подарок</code>`,
+                parse_mode: 'HTML'
+              }
+            });
+          }
+        }
+
+        // Case 3: Custom amount query: "<amount> [uses] [description]"
+        if (results.length === 0 && rawQ !== '') {
+          const m = rawQ.match(/^(\d+(?:[.,]\d{1,2})?)(?:\s+(.*))?$/);
+          if (m) {
+            const perUse = parseFloat(m[1].replace(',', '.'));
+            let uses = 1;
+            let description = '';
+            if (m[2]) {
+              const rest = m[2].trim();
+              const usesMatch = rest.match(/^(\d+)(?:\s+(.*))?$/);
+              if (usesMatch) {
+                const parsedUses = parseInt(usesMatch[1], 10);
+                if (parsedUses >= 1 && parsedUses <= 10000) {
+                  uses = parsedUses;
+                  description = (usesMatch[2] || '').trim();
+                } else {
+                  description = rest;
+                }
+              } else {
+                description = rest;
+              }
+            }
+
+            if (!Number.isFinite(perUse) || perUse < 0.01) {
+              results.push({
+                type: 'article',
+                id: 'ic_min_err',
+                title: '❌ Минимальная сумма чека — $0.01',
+                description: `Ваш баланс: $${balance.toFixed(2)}`,
+                input_message_content: {
+                  message_text: `❌ Минимальная сумма чека в Royal X — $0.01.`,
+                  parse_mode: 'HTML'
+                }
+              });
+            } else {
+              const totalCost = parseFloat((perUse * uses).toFixed(2));
+              if (balance < totalCost) {
+                results.push({
+                  type: 'article',
+                  id: 'ic_low_balance',
+                  title: `❌ Недостаточно средств (нужно $${totalCost.toFixed(2)})`,
+                  description: `Ваш баланс: $${balance.toFixed(2)} • Пополните баланс в боте`,
+                  input_message_content: {
+                    message_text: `🎰 <b>Royal X</b> — пополните баланс, чтобы создавать чеки прямо в чатах!`,
+                    parse_mode: 'HTML'
+                  },
+                  reply_markup: {
+                    inline_keyboard: [[{ text: '💰 Пополнить в Royal X', url: `https://t.me/${BOT_USERNAME}?start=checks` }]]
+                  }
+                });
+              } else {
+                results.push(makeCheckArticle({ perUse, uses, description }));
+              }
+            }
+          } else {
+            results.push({
+              type: 'article',
+              id: 'ic_format_hint',
+              title: `💳 Создать чек в Royal X (Баланс: $${balance.toFixed(2)})`,
+              description: `Введите сумму после пробела, например: @${BOT_USERNAME} 5`,
+              input_message_content: {
+                message_text: `💡 Введите сумму чека после <code>@${BOT_USERNAME} </code>, например: <code>@${BOT_USERNAME} 5</code>`,
+                parse_mode: 'HTML'
+              }
+            });
+          }
+        }
+
+        if (cleaned || results.some(r => r.id.startsWith('ic_') && r.id.length === 11)) {
+          db.save();
+        }
+
+        await telegramBot.answerInlineQuery(query.id, results, {
+          cache_time: 0,
+          is_personal: true,
+          switch_pm_text: '💳 Создать чек в приложении',
+          switch_pm_parameter: 'checks'
+        });
+      } catch (err) {
+        console.error('[InlineQuery] Error:', err.message);
+      }
+    });
+
+    telegramBot.on('chosen_inline_result', async (chosen) => {
+      try {
+        const resultId = chosen.result_id || '';
+        if (!resultId.startsWith('ic_')) return;
+        const token = resultId.replace('ic_', '');
+        const pending = db.data.pendingInlineChecks?.[token];
+        if (!pending || pending.checkCode) return;
+
+        const created = db.createCheck(pending.creatorId, {
+          amount: pending.amount,
+          maxUses: pending.maxUses,
+          description: pending.description
+        });
+
+        if (created.success) {
+          pending.checkCode = created.check.code;
+          db.save();
+          if (created.user) db.syncUserToSupabase(created.user);
+        } else if (chosen.inline_message_id) {
+          telegramBot.editMessageText(`❌ <b>Чек недействителен</b>\n<i>${escapeHtml(created.error)}</i>`, {
+            inline_message_id: chosen.inline_message_id,
+            parse_mode: 'HTML',
+            reply_markup: { inline_keyboard: [[{ text: '🚀 Открыть Royal X', url: `https://t.me/${BOT_USERNAME}` }]] }
+          }).catch(() => {});
+        }
+      } catch (err) {
+        console.error('[ChosenInlineResult] Error:', err.message);
       }
     });
 
