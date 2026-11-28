@@ -62,7 +62,7 @@ function getWebAppUrlForTelegram() {
     }
   }
   if (!base) {
-    base = 'https://royalx-x7rb.onrender.com';
+    base = 'https://royal-x.bar';
   }
   // Telegram Bot API strictly requires HTTPS links for inline keyboard WebApp buttons
   if (!base.startsWith('https://')) {
@@ -74,7 +74,7 @@ function getWebAppUrlForTelegram() {
   return base.includes('?') ? `${base}&v=${Date.now()}` : `${base}?v=${Date.now()}`;
 }
 
-let currentWebAppUrl = formatWebAppUrl(process.env.WEBAPP_URL || 'https://royalx-x7rb.onrender.com');
+let currentWebAppUrl = formatWebAppUrl(process.env.WEBAPP_URL || 'https://royal-x.bar');
 let telegramBot = null;
 const activeChatIds = new Set();
 
@@ -5267,7 +5267,7 @@ function startTunnel() {
       } else if (process.env.WEBAPP_URL) {
         currentWebAppUrl = formatWebAppUrl(process.env.WEBAPP_URL);
       } else {
-        currentWebAppUrl = 'https://royalx-x7rb.onrender.com';
+        currentWebAppUrl = 'https://royal-x.bar';
       }
       console.log(`☁️ Cloud environment detected. Using URL: ${currentWebAppUrl}`);
       return resolve(currentWebAppUrl);
