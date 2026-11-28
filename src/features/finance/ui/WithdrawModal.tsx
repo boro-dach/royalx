@@ -142,19 +142,7 @@ export default function WithdrawModal() {
               className={`payment-method-card ${paymentMethod === 'laveshka' ? 'active' : ''}`}
               onClick={() => setPaymentMethod('laveshka')}
             >
-              <div style={{
-                width: '38px',
-                height: '38px',
-                borderRadius: '10px',
-                background: 'linear-gradient(135deg, #00C853, #64DD17)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontSize: '18px',
-                flexShrink: 0
-              }}>
-                💚
-              </div>
+              <img src="/laveshka.jpg" alt="Lave Pay" className="payment-avatar" decoding="async" />
               <div style={{ flex: 1 }}>
                 <div className="payment-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <span>Lave Pay (@laveshka)</span>
