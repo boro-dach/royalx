@@ -278,6 +278,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        if (typeof window !== 'undefined') {
+          const urlParams = new URLSearchParams(window.location.search);
+          const googleToken = urlParams.get('google_token');
+          const googleError = urlParams.get('google_error');
+          if (googleToken) {
+            try { localStorage.setItem('rx_session_token', googleToken); } catch (e) {}
+            setSessionToken(googleToken);
+            urlParams.delete('google_token');
+            const newSearch = urlParams.toString();
+            window.history.replaceState({}, '', window.location.pathname + (newSearch ? `?${newSearch}` : '') + window.location.hash);
+          } else if (googleError) {
+            showToast(googleError, true);
+            urlParams.delete('google_error');
+            const newSearch = urlParams.toString();
+            window.history.replaceState({}, '', window.location.pathname + (newSearch ? `?${newSearch}` : '') + window.location.hash);
+          }
+        }
+
         let token = sessionToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('rx_session_token') : '');
         let hasActiveSession = false;
 

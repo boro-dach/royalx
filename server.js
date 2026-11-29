@@ -1314,6 +1314,60 @@ class DatabaseManager {
     ) || null;
   }
 
+  findUserByEmail(email) {
+    if (!email) return null;
+    const clean = String(email).trim().toLowerCase();
+    return Object.values(this.data.users).find(
+      u => u.email && String(u.email).trim().toLowerCase() === clean
+    ) || null;
+  }
+
+  async registerUserWithGoogle({ googleId, email, name, avatar, referrerId }) {
+    const cleanEmail = email ? String(email).trim().toLowerCase() : null;
+    const id = `u_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const user = {
+      id,
+      name: (name && String(name).trim()) ? String(name).trim() : (cleanEmail ? cleanEmail.split('@')[0] : 'Игрок'),
+      username: null,
+      email: cleanEmail,
+      googleId: String(googleId),
+      avatar: avatar || null,
+      phone: null,
+      passwordHash: null,
+      isPhoneVerified: false,
+      telegramId: null,
+      referrerId: referrerId ? String(referrerId) : null,
+      balance: 0.00,
+      cashback: 0.00,
+      wagerRequired: 0.00,
+      depositBonusPercent: 0,
+      totalTurnover: 0.00,
+      totalDeposited: 0.00,
+      totalWithdrawn: 0.00,
+      gamesPlayed: 0,
+      gamesWon: 0,
+      referralsCount: 0,
+      referralEarned: 0.00,
+      rtp: 'auto',
+      isBanned: false,
+      agreedToTerms: false,
+      isSubscribed: false,
+      history: [],
+      usedPromos: []
+    };
+
+    if (referrerId && this.data.users[referrerId]) {
+      this.data.users[referrerId].referralsCount = (this.data.users[referrerId].referralsCount || 0) + 1;
+      this.syncUserToSupabase(this.data.users[referrerId]).catch(() => {});
+    }
+
+    this.data.users[id] = user;
+    this.save();
+    await this.syncUserToSupabase(user);
+    console.log(`[GoogleAuth] 🌐 New web user registered with Google: ${cleanEmail || googleId} (ID: ${id})`);
+    return user;
+  }
+
   async registerUserWithPhone({ phone, password, name, referrerId }) {
     const cleanPhone = normalizePhone(phone);
     const id = `u_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
@@ -1589,6 +1643,7 @@ class DatabaseManager {
     }
 
     user.balance = parseFloat(((user.balance || 0) + amt).toFixed(2));
+    user.wagerRequired = parseFloat(((user.wagerRequired || 0) + amt).toFixed(2));
     const dateStr = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
     user.history.unshift({
       id: Date.now() + Math.floor(Math.random() * 1000),
@@ -1600,6 +1655,7 @@ class DatabaseManager {
     });
 
     this.save();
+    this.syncUserToSupabase(user).catch(() => {});
     return {
       success: true,
       amount: amt,
@@ -1639,6 +1695,7 @@ class DatabaseManager {
     });
 
     this.save();
+    this.syncUserToSupabase(user).catch(() => {});
     return {
       success: true,
       refund,
@@ -1936,6 +1993,8 @@ app.use(authMiddleware(db, {
     '/api/auth/phone/login',
     '/api/auth/phone/send-otp',
     '/api/auth/phone/verify-otp',
+    '/api/auth/google',
+    '/api/auth/google/callback',
     '/api/admin/check',
     '/api/subscription/check',
     '/api/subscription/status',
@@ -2123,6 +2182,114 @@ app.post('/api/auth/phone/login', async (req, res) => {
     user,
     isAdmin: db.isAdmin(user.id)
   });
+});
+
+// Google OAuth 2.0 Redirect
+app.get('/api/auth/google', (req, res) => {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId) {
+    return res.redirect('/?google_error=' + encodeURIComponent('Google OAuth не настроен на сервере (отсутствует GOOGLE_CLIENT_ID)'));
+  }
+
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+  const host = req.headers['x-forwarded-host'] || req.get('host');
+  const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${proto}://${host}/api/auth/google/callback`;
+
+  const stateObj = {
+    referrerId: req.query.referrerId ? String(req.query.referrerId) : null
+  };
+  const state = Buffer.from(JSON.stringify(stateObj)).toString('base64url');
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'openid email profile',
+    access_type: 'online',
+    prompt: 'select_account',
+    state
+  });
+
+  res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+});
+
+// Google OAuth 2.0 Callback
+app.get('/api/auth/google/callback', async (req, res) => {
+  const { code, state, error } = req.query;
+  if (error) {
+    return res.redirect('/?google_error=' + encodeURIComponent(`Ошибка Google: ${error}`));
+  }
+  if (!code) {
+    return res.redirect('/?google_error=' + encodeURIComponent('Не получен код авторизации от Google'));
+  }
+
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  if (!clientId || !clientSecret) {
+    return res.redirect('/?google_error=' + encodeURIComponent('Google OAuth не настроен на сервере'));
+  }
+
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+  const host = req.headers['x-forwarded-host'] || req.get('host');
+  const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${proto}://${host}/api/auth/google/callback`;
+
+  let referrerId = null;
+  if (state) {
+    try {
+      const parsed = JSON.parse(Buffer.from(String(state), 'base64url').toString('utf8'));
+      referrerId = parsed?.referrerId || null;
+    } catch {}
+  }
+
+  try {
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code'
+      }).toString()
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData.access_token) {
+      console.error('[GoogleAuth] Token exchange failed:', tokenData);
+      return res.redirect('/?google_error=' + encodeURIComponent('Не удалось получить токен Google'));
+    }
+
+    const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` }
+    });
+    const profile = await userRes.json();
+    if (!userRes.ok || !profile.id) {
+      console.error('[GoogleAuth] Userinfo failed:', profile);
+      return res.redirect('/?google_error=' + encodeURIComponent('Не удалось получить профиль Google'));
+    }
+
+    let user = db.findUserByEmail(profile.email);
+    if (user) {
+      let updated = false;
+      if (!user.googleId) { user.googleId = String(profile.id); updated = true; }
+      if (!user.avatar && profile.picture) { user.avatar = profile.picture; updated = true; }
+      if (updated) { db.save(); await db.syncUserToSupabase(user); }
+    } else {
+      user = await db.registerUserWithGoogle({
+        googleId: profile.id,
+        email: profile.email,
+        name: profile.name || profile.given_name || '',
+        avatar: profile.picture || null,
+        referrerId
+      });
+    }
+
+    const session = await createSession(db, user.id, req.headers['user-agent']);
+    return res.redirect(`/?google_token=${encodeURIComponent(session.token)}`);
+  } catch (err) {
+    console.error('[GoogleAuth] Callback error:', err);
+    return res.redirect('/?google_error=' + encodeURIComponent('Ошибка сервера при входе через Google'));
+  }
 });
 
 // Bind Phone & Password to current User Profile (Account Unification)
@@ -2705,7 +2872,14 @@ app.post('/api/promocodes/delete', adminMiddleware(db), (req, res) => {
 // ==========================================
 // CHECKS (VOUCHERS) API
 // ==========================================
-app.post('/api/checks/create', (req, res) => {
+const checksLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+app.post('/api/checks/create', checksLimiter, (req, res) => {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ success: false, error: 'Требуется авторизация' });
   const { amount, maxUses, password, description } = req.body || {};
@@ -2714,7 +2888,7 @@ app.post('/api/checks/create', (req, res) => {
   res.status(result.success ? 200 : 400).json(result);
 });
 
-app.post('/api/checks/redeem', (req, res) => {
+app.post('/api/checks/redeem', checksLimiter, (req, res) => {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ success: false, error: 'Требуется авторизация' });
   const { code, password } = req.body || {};
@@ -5977,6 +6151,13 @@ function initTelegramBot(token) {
 
           // Get password from pending token if applicable
           const checkPassword = pendingRef?.password || '';
+          // If this is a direct chk_claim_ (no pendingRef) and check has password, it can't be redeemed via button
+          if (!pendingRef && checkBefore.hasPassword) {
+            return telegramBot.answerCallbackQuery(query.id, {
+              text: '🔒 Этот чек защищён паролем. Активируйте его вручную в приложении Royal X.',
+              show_alert: true
+            }).catch(() => {});
+          }
           const redeemed = db.redeemCheck(claimerId, { code: checkCode, password: checkPassword });
 
           if (!redeemed.success) {
@@ -6189,11 +6370,15 @@ function initTelegramBot(token) {
 
         if (!db.data.pendingInlineChecks) db.data.pendingInlineChecks = {};
 
-        // Clean up stale unclaimed pending tokens (> 2 hours)
+        // Clean up stale pending tokens: unclaimed > 2h, or fully-used/old > 24h
         const nowMs = Date.now();
         let cleaned = false;
         for (const [k, v] of Object.entries(db.data.pendingInlineChecks)) {
-          if (!v.checkCode && nowMs - (v.createdAt || 0) > 2 * 60 * 60 * 1000) {
+          const ageMs = nowMs - (v.createdAt || 0);
+          if (!v.checkCode && ageMs > 2 * 60 * 60 * 1000) {
+            delete db.data.pendingInlineChecks[k];
+            cleaned = true;
+          } else if (v.checkCode && ageMs > 24 * 60 * 60 * 1000) {
             delete db.data.pendingInlineChecks[k];
             cleaned = true;
           }

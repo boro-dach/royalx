@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useApp } from '@/context/AppContext';
 import { InfoIcon, TetherIcon } from '@/shared/ui/Icons';
+import { APP_CONFIG } from '@/shared/config';
 
 export default function PromosTab() {
   const {
@@ -371,7 +372,43 @@ export default function PromosTab() {
                   {c.description && (
                     <div style={{ fontSize: '11px', color: '#8c93a8' }}>{c.description}</div>
                   )}
-                  <div style={{ display: 'flex', gap: '6px', marginTop: '2px' }}>
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '2px', flexWrap: 'wrap' }}>
+                    {c.active && c.usesLeft > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const botName = (APP_CONFIG.botUsername && APP_CONFIG.botUsername !== 'RoyalX_Bot') ? APP_CONFIG.botUsername : 'RXcasbot';
+                        const botUrl = `https://t.me/${botName}`;
+                        const lines = [
+                          `🎁 Чек на $${Number(c.amount).toFixed(2)} USDT${c.hasPassword ? ' (с паролем)' : ''}!`,
+                          c.description ? `💬 ${c.description}` : '',
+                          `🔑 Код: ${c.code}`,
+                          `👉 Активировать в разделе «Бонусы» → «Чеки»`
+                        ].filter(Boolean);
+                        const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(botUrl)}&text=${encodeURIComponent(lines.join('\n'))}`;
+                        if (typeof window !== 'undefined' && window.Telegram?.WebApp?.openTelegramLink) {
+                          window.Telegram.WebApp.openTelegramLink(shareUrl);
+                        } else if (typeof window !== 'undefined' && window.Telegram?.WebApp?.openLink) {
+                          window.Telegram.WebApp.openLink(shareUrl);
+                        } else if (typeof window !== 'undefined') {
+                          window.open(shareUrl, '_blank');
+                        }
+                      }}
+                      style={{
+                        flex: 1,
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid rgba(0,230,153,0.35)',
+                        background: 'rgba(0,230,153,0.14)',
+                        color: '#00e699',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Поделиться чеком
+                    </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

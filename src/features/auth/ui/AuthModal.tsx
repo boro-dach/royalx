@@ -125,18 +125,12 @@ export default function AuthModal() {
             ROYAL <span>X</span>
           </div>
           <h2 className="auth-title">
-            {isBindMode 
-              ? 'Привязка телефона' 
-              : isRegisterMode 
-              ? 'Регистрация' 
-              : 'Вход в аккаунт'}
+            {isBindMode ? 'Привязка телефона' : 'Вход в аккаунт'}
           </h2>
           <p className="auth-subtitle">
             {isBindMode
               ? 'Задайте номер и пароль для доступа к вашему аккаунту с любого устройства и браузера'
-              : isRegisterMode
-              ? 'Создайте аккаунт по номеру телефона для игры на сайте и в Telegram'
-              : 'Введите номер телефона и пароль для входа в свой игровой профиль'}
+              : 'Войдите или создайте игровой профиль в один клик через Google'}
           </p>
         </div>
 
@@ -150,26 +144,6 @@ export default function AuthModal() {
           </div>
         )}
 
-        {/* Tabs Switcher (Only in standalone login/register mode) */}
-        {!isBindMode && (
-          <div className="auth-tabs">
-            <button
-              type="button"
-              className={`auth-tab-btn ${isLoginMode ? 'active' : ''}`}
-              onClick={() => setAuthModalMode('login')}
-            >
-              Вход
-            </button>
-            <button
-              type="button"
-              className={`auth-tab-btn ${isRegisterMode ? 'active' : ''}`}
-              onClick={() => setAuthModalMode('register')}
-            >
-              Регистрация
-            </button>
-          </div>
-        )}
-
         {/* Error Banner */}
         {error && (
           <div className="auth-error-banner">
@@ -178,7 +152,41 @@ export default function AuthModal() {
           </div>
         )}
 
-        {/* Auth Form */}
+        {/* Google OAuth for standalone web users */}
+        {!isBindMode ? (
+          <div className="auth-form" style={{ gap: '12px' }}>
+            <button
+              type="button"
+              className="auth-submit-btn"
+              onClick={() => {
+                const ref = typeof window !== 'undefined'
+                  ? (new URLSearchParams(window.location.search).get('ref') || localStorage.getItem('rx_referrer_id') || '')
+                  : '';
+                const url = ref ? `/api/auth/google?referrerId=${encodeURIComponent(ref)}` : '/api/auth/google';
+                window.location.href = url;
+              }}
+              style={{
+                background: '#fff',
+                color: '#1f1f1f',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '10px',
+                fontWeight: 700,
+                boxShadow: '0 4px 16px rgba(0, 0, 0, 0.25)'
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"/>
+                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"/>
+                <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"/>
+                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"/>
+              </svg>
+              <span>Войти через Google</span>
+            </button>
+          </div>
+        ) : (
+        /* Auth Form (Bind Phone Mode) */
         <form className="auth-form" onSubmit={handleSubmit}>
           {/* Phone Field */}
           <div className="auth-field">
@@ -279,6 +287,7 @@ export default function AuthModal() {
             )}
           </button>
         </form>
+        )}
 
         {/* Footer info & Telegram shortcut */}
         <div className="auth-footer">
