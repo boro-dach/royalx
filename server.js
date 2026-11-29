@@ -2500,7 +2500,7 @@ async function isUserSubscribedToTarget(bot, targetChatId, userId) {
 }
 
 // Detailed check for all mandatory subscriptions
-async function verifyUserSubscriptionsDetail(userId) {
+async function verifyUserSubscriptionsDetail(userId, { force = false } = {}) {
   const isDev = process.env.NODE_ENV !== 'production' || process.env.DISABLE_SUB_CHECK === 'true';
   if (isDev) {
     return { isSubscribed: true, missing: [] };
@@ -2510,17 +2510,18 @@ async function verifyUserSubscriptionsDetail(userId) {
   if (!id) return { isSubscribed: false, missing: MANDATORY_SUBSCRIPTIONS };
   if (db.isAdmin(id)) return { isSubscribed: true, missing: [] };
 
-  const user = db.getUser(id);
-  if (user && user.isSubscribed) return { isSubscribed: true, missing: [] };
+  const user = db.data.users[id] || db.findUserByTelegramId(id);
+  if (!force && user && user.isSubscribed) return { isSubscribed: true, missing: [] };
 
   if (!telegramBot) {
     return { isSubscribed: true, missing: [] };
   }
 
+  const targetUserId = user?.telegramId || id;
   const missing = [];
   for (const item of MANDATORY_SUBSCRIPTIONS) {
     if (!item.chatId) continue;
-    const ok = await isUserSubscribedToTarget(telegramBot, item.chatId, id);
+    const ok = await isUserSubscribedToTarget(telegramBot, item.chatId, targetUserId);
     if (!ok) {
       missing.push(item);
     }
@@ -2533,6 +2534,12 @@ async function verifyUserSubscriptionsDetail(userId) {
       db.syncUserToSupabase(user).catch(() => {});
     }
     return { isSubscribed: true, missing: [] };
+  }
+
+  if (force && user && user.isSubscribed) {
+    user.isSubscribed = false;
+    db.save();
+    db.syncUserToSupabase(user).catch(() => {});
   }
 
   return { isSubscribed: false, missing };
@@ -2888,11 +2895,29 @@ app.post('/api/checks/create', checksLimiter, (req, res) => {
   res.status(result.success ? 200 : 400).json(result);
 });
 
-app.post('/api/checks/redeem', checksLimiter, (req, res) => {
+app.post('/api/checks/redeem', checksLimiter, async (req, res) => {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ success: false, error: 'Требуется авторизация' });
   const { code, password } = req.body || {};
   if (!code) return res.status(400).json({ success: false, error: 'Укажите код чека' });
+
+  const user = db.getUser(userId);
+  const checkTargetId = user?.telegramId || userId;
+  if (/^\d+$/.test(String(checkTargetId))) {
+    const { isSubscribed, missing } = await verifyUserSubscriptionsDetail(checkTargetId, { force: true });
+    if (!isSubscribed) {
+      const missingNames = missing && missing.length > 0
+        ? missing.map(m => m.name).join(', ')
+        : 'все обязательные ресурсы';
+      return res.status(403).json({
+        success: false,
+        requiresSubscription: true,
+        missingChannels: missing,
+        error: `Для активации чека подпишитесь на: ${missingNames}`
+      });
+    }
+  }
+
   const result = db.redeemCheck(userId, { code, password });
   if (result.user) db.syncUserToSupabase(result.user);
   res.status(result.success ? 200 : 400).json(result);
@@ -6068,8 +6093,9 @@ function initTelegramBot(token) {
         if (data.startsWith('ic_claim_') || data.startsWith('chk_claim_')) {
           const tgClaimerId = String(query.from.id);
           const claimerName = query.from.first_name || (query.from.username ? `@${query.from.username}` : `Игрок #${tgClaimerId}`);
-          const claimerUser = db.findUserByTelegramId(tgClaimerId) || db.getUser(tgClaimerId, claimerName);
-          const claimerId = String(claimerUser.id);
+          const existingClaimer = db.findUserByTelegramId(tgClaimerId) || db.data.users[tgClaimerId];
+          const claimerIsNew = !existingClaimer;
+          const claimerId = existingClaimer ? String(existingClaimer.id) : tgClaimerId;
 
           if (!db.data.pendingInlineChecks) db.data.pendingInlineChecks = {};
           let checkCode = null;
@@ -6095,7 +6121,47 @@ function initTelegramBot(token) {
                 show_alert: true
               }).catch(() => {});
             }
+          }
 
+          // Strictly verify mandatory subscriptions before redeeming any check
+          const { isSubscribed: claimerSub, missing: claimerMissing } = await verifyUserSubscriptionsDetail(tgClaimerId, { force: true });
+          if (!claimerSub) {
+            const missingNames = claimerMissing && claimerMissing.length > 0
+              ? claimerMissing.map(m => m.name).join(', ')
+              : 'все обязательные ресурсы';
+
+            await telegramBot.answerCallbackQuery(query.id, {
+              text: `⚠️ Для активации чека необходимо подписаться на: ${missingNames}.\n\nОткройте @${BOT_USERNAME} и подпишитесь на все ресурсы, затем нажмите на чек снова.`,
+              show_alert: true
+            }).catch(() => {});
+
+            // Best-effort DM with clickable subscription links if user has already started the bot
+            const subMarkup = {
+              inline_keyboard: [
+                [{ text: '📢 Официальный канал', url: CHANNEL_URL }],
+                [{ text: '👑 Канал создателя', url: CREATOR_CHANNEL_URL }],
+                [{ text: '💬 Чат игроков', url: GAME_CHAT_URL }],
+                [{ text: '✅ Проверить подписки', callback_data: 'check_sub_direct' }]
+              ]
+            };
+            const subText =
+`⚠️ <b>Обязательные подписки для активации чека:</b>
+Чтобы забрать чек, подпишитесь на наши ресурсы:
+
+📢 <b>Официальный канал:</b> @${CHANNEL_USERNAME}
+👑 <b>Канал создателя:</b> @${CREATOR_CHANNEL_USERNAME}
+💬 <b>Чат игроков:</b> Royal X Chat
+
+<i>После подписки нажмите «Проверить подписки» и повторите активацию чека.</i>`;
+            telegramBot.sendMessage(tgClaimerId, subText, {
+              parse_mode: 'HTML',
+              reply_markup: subMarkup
+            }).catch(() => {});
+
+            return;
+          }
+
+          if (data.startsWith('ic_claim_')) {
             if (!pendingRef.checkCode) {
               const created = db.createCheck(pendingRef.creatorId, {
                 amount: pendingRef.amount,
@@ -6132,15 +6198,11 @@ function initTelegramBot(token) {
             }).catch(() => {});
           }
 
-          // Check if claimer is a brand-new user (for referral)
-          const claimerIsNew = !db.data.users[claimerId];
-
           // Ensure claimer exists with their name before redeeming
-          db.getUser(claimerId, claimerName);
+          const claimerUser = db.getUser(claimerId, claimerName);
 
           // Auto-referral: if claimer is new and check is referral, link to creator
           if (claimerIsNew && pendingRef?.isReferral && checkBefore?.creatorId) {
-            const claimerUser = db.data.users[claimerId];
             if (claimerUser && !claimerUser.referrerId && String(checkBefore.creatorId) !== claimerId) {
               claimerUser.referrerId = String(checkBefore.creatorId);
               const referrer = db.data.users[String(checkBefore.creatorId)];
