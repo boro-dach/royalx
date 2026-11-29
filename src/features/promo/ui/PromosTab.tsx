@@ -142,10 +142,12 @@ export default function PromosTab() {
           setBalance(data.user.balance);
           if (Array.isArray(data.user.history)) setHistoryItems(data.user.history);
         }
-        if (data.check?.code && navigator.clipboard) {
-          navigator.clipboard.writeText(data.check.code).catch(() => {});
+        const botName = (APP_CONFIG.botUsername && APP_CONFIG.botUsername !== 'RoyalX_Bot') ? APP_CONFIG.botUsername : 'RXcasbot';
+        const checkLink = data.check?.code ? `https://t.me/${botName}?start=chk_${data.check.code}` : '';
+        if (checkLink && navigator.clipboard) {
+          navigator.clipboard.writeText(checkLink).catch(() => {});
         }
-        showToast(data.message || 'Чек создан и скопирован!');
+        showToast(data.message ? `${data.message} Ссылка скопирована!` : 'Чек создан и ссылка скопирована!');
         setCreatePassword('');
         setCreateDesc('');
         setCheckTab('my');
@@ -249,13 +251,15 @@ export default function PromosTab() {
               <input
                 type="text"
                 className="promo-input"
-                placeholder="Код чека (CHK-...)"
+                placeholder="Код чека (CHK-...) или ссылка"
                 value={redeemCode}
                 onChange={(e) => {
-                  setRedeemCode(e.target.value.toUpperCase());
+                  const raw = e.target.value.trim();
+                  const match = raw.match(/start=chk_([A-Z0-9-]+)/i);
+                  setRedeemCode((match ? match[1] : raw).toUpperCase());
                   setNeedPassword(false);
                 }}
-                maxLength={24}
+                maxLength={120}
               />
               <button
                 type="submit"
@@ -362,7 +366,14 @@ export default function PromosTab() {
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontWeight: 800, fontSize: '13px', color: '#fff', letterSpacing: '0.4px' }}>
+                    <span
+                      onClick={() => {
+                        navigator.clipboard?.writeText(c.code).catch(() => {});
+                        showToast(`Код ${c.code} скопирован`);
+                      }}
+                      title="Нажмите, чтобы скопировать код"
+                      style={{ fontWeight: 800, fontSize: '13px', color: '#fff', letterSpacing: '0.4px', cursor: 'pointer' }}
+                    >
                       {c.hasPassword ? '🔒 ' : ''}{c.code}
                     </span>
                     <span style={{ fontSize: '12px', fontWeight: 700, color: c.active ? '#00e699' : '#8c93a8' }}>
@@ -378,14 +389,13 @@ export default function PromosTab() {
                       type="button"
                       onClick={() => {
                         const botName = (APP_CONFIG.botUsername && APP_CONFIG.botUsername !== 'RoyalX_Bot') ? APP_CONFIG.botUsername : 'RXcasbot';
-                        const botUrl = `https://t.me/${botName}`;
+                        const checkLink = `https://t.me/${botName}?start=chk_${c.code}`;
                         const lines = [
-                          `🎁 Чек на $${Number(c.amount).toFixed(2)} USDT${c.hasPassword ? ' (с паролем)' : ''}!`,
+                          `🎁 Чек Royal X на $${Number(c.amount).toFixed(2)} USDT${c.hasPassword ? ' (с паролем)' : ''}!`,
                           c.description ? `💬 ${c.description}` : '',
-                          `🔑 Код: ${c.code}`,
-                          `👉 Активировать в разделе «Бонусы» → «Чеки»`
+                          `👉 Забрать чек по ссылке:`
                         ].filter(Boolean);
-                        const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(botUrl)}&text=${encodeURIComponent(lines.join('\n'))}`;
+                        const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(checkLink)}&text=${encodeURIComponent(lines.join('\n'))}`;
                         if (typeof window !== 'undefined' && window.Telegram?.WebApp?.openTelegramLink) {
                           window.Telegram.WebApp.openTelegramLink(shareUrl);
                         } else if (typeof window !== 'undefined' && window.Telegram?.WebApp?.openLink) {
@@ -406,14 +416,16 @@ export default function PromosTab() {
                         cursor: 'pointer'
                       }}
                     >
-                      Поделиться чеком
+                      Поделиться
                     </button>
                     )}
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard?.writeText(c.code).catch(() => {});
-                        showToast(`Код ${c.code} скопирован`);
+                        const botName = (APP_CONFIG.botUsername && APP_CONFIG.botUsername !== 'RoyalX_Bot') ? APP_CONFIG.botUsername : 'RXcasbot';
+                        const checkLink = `https://t.me/${botName}?start=chk_${c.code}`;
+                        navigator.clipboard?.writeText(checkLink).catch(() => {});
+                        showToast(`Ссылка на чек скопирована`);
                       }}
                       style={{
                         flex: 1,
@@ -427,7 +439,7 @@ export default function PromosTab() {
                         cursor: 'pointer'
                       }}
                     >
-                      Копировать
+                      Ссылка
                     </button>
                     {c.active && c.usesLeft > 0 && (
                       <button

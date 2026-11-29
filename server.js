@@ -5920,6 +5920,124 @@ function initTelegramBot(token) {
 
     telegramBot.deleteWebHook().catch(() => {});
 
+    // pendingCheckPasswords: Map<userId, { code, expiresAt }>
+    const pendingCheckPasswords = new Map();
+
+    async function processStartCheckClaim(chatId, userId, firstName, startPayload) {
+      if (!startPayload || (!startPayload.startsWith('chk_') && !startPayload.startsWith('ic_'))) {
+        return false;
+      }
+
+      let checkCode = null;
+      let pendingRef = null;
+
+      if (startPayload.startsWith('ic_')) {
+        const token = startPayload.slice(3).trim();
+        pendingRef = db.data.pendingInlineChecks?.[token];
+        if (!pendingRef) {
+          await telegramBot.sendMessage(chatId, '❌ Чек не найден или срок его действия истёк.', { parse_mode: 'HTML' }).catch(() => {});
+          return true;
+        }
+
+        if (String(pendingRef.creatorId) === String(userId)) {
+          const existingCheck = pendingRef.checkCode ? db.data.checks?.[pendingRef.checkCode] : null;
+          if (existingCheck) {
+            const checkLink = `https://t.me/${BOT_USERNAME}?start=chk_${existingCheck.code}`;
+            await telegramBot.sendMessage(
+              chatId,
+              `ℹ️ Это ваш чек <code>${existingCheck.code}</code>.\n📊 Осталось активаций: <b>${existingCheck.usesLeft} из ${existingCheck.maxUses}</b>\n\n🔗 Ссылка для отправки:\n<code>${checkLink}</code>`,
+              { parse_mode: 'HTML' }
+            ).catch(() => {});
+          } else {
+            await telegramBot.sendMessage(
+              chatId,
+              `ℹ️ Это ваш чек на <b>$${(pendingRef.amount * pendingRef.maxUses).toFixed(2)}</b>. Отправьте его другому пользователю, чтобы он мог забрать средства!`,
+              { parse_mode: 'HTML' }
+            ).catch(() => {});
+          }
+          return true;
+        }
+
+        if (!pendingRef.checkCode) {
+          const created = db.createCheck(pendingRef.creatorId, {
+            amount: pendingRef.amount,
+            maxUses: pendingRef.maxUses,
+            description: pendingRef.description,
+            password: pendingRef.password || ''
+          });
+          if (!created.success) {
+            await telegramBot.sendMessage(chatId, `❌ Чек недействителен: <i>${escapeHtml(created.error)}</i>`, { parse_mode: 'HTML' }).catch(() => {});
+            return true;
+          }
+          pendingRef.checkCode = created.check.code;
+          db.save();
+          if (created.user) db.syncUserToSupabase(created.user);
+        }
+        checkCode = pendingRef.checkCode;
+      } else {
+        checkCode = startPayload.slice(4).trim().toUpperCase();
+      }
+
+      const checkBefore = db.data.checks?.[checkCode];
+      if (!checkBefore) {
+        await telegramBot.sendMessage(chatId, `❌ Чек <code>${escapeHtml(checkCode)}</code> не найден.`, { parse_mode: 'HTML' }).catch(() => {});
+        return true;
+      }
+
+      if (String(checkBefore.creatorId) === String(userId)) {
+        const checkLink = `https://t.me/${BOT_USERNAME}?start=chk_${checkCode}`;
+        await telegramBot.sendMessage(
+          chatId,
+          `ℹ️ Это ваш чек <code>${escapeHtml(checkCode)}</code>.\n📊 Осталось активаций: <b>${checkBefore.usesLeft} из ${checkBefore.maxUses}</b>\n\n🔗 Ссылка для отправки:\n<code>${checkLink}</code>`,
+          { parse_mode: 'HTML' }
+        ).catch(() => {});
+        return true;
+      }
+
+      if (!checkBefore.active || checkBefore.usesLeft <= 0) {
+        await telegramBot.sendMessage(chatId, `❌ Чек <code>${escapeHtml(checkCode)}</code> уже полностью активирован или отменён.`, { parse_mode: 'HTML' }).catch(() => {});
+        return true;
+      }
+
+      const autoPassword = pendingRef?.password || '';
+      if (checkBefore.hasPassword && !autoPassword) {
+        pendingCheckPasswords.set(String(userId), {
+          code: checkCode,
+          expiresAt: Date.now() + 5 * 60 * 1000
+        });
+        await telegramBot.sendMessage(
+          chatId,
+          `🔒 <b>Чек <code>${escapeHtml(checkCode)}</code> на $${checkBefore.amount.toFixed(2)} защищён паролем.</b>\n\nОтправьте пароль следующим сообщением в этот чат для активации:`,
+          { parse_mode: 'HTML' }
+        ).catch(() => {});
+        return true;
+      }
+
+      const redeemed = db.redeemCheck(userId, { code: checkCode, password: autoPassword });
+      if (!redeemed.success) {
+        await telegramBot.sendMessage(chatId, `❌ ${escapeHtml(redeemed.error)}`, { parse_mode: 'HTML' }).catch(() => {});
+        return true;
+      }
+
+      if (redeemed.user) db.syncUserToSupabase(redeemed.user);
+
+      await telegramBot.sendMessage(
+        chatId,
+        `✅ <b>Чек <code>${escapeHtml(checkCode)}</code> активирован!</b>\n💰 На ваш баланс зачислено: <b>+$${redeemed.amount.toFixed(2)}</b>` +
+        (checkBefore.description ? `\n💬 <i>${escapeHtml(checkBefore.description)}</i>` : ''),
+        { parse_mode: 'HTML' }
+      ).catch(() => {});
+
+      if (checkBefore.creatorId && String(checkBefore.creatorId) !== String(userId)) {
+        telegramBot.sendMessage(
+          checkBefore.creatorId,
+          `🎁 Ваш чек <code>${checkCode}</code> на <b>$${redeemed.amount.toFixed(2)}</b> активировал <b>${escapeHtml(firstName)}</b>!`,
+          { parse_mode: 'HTML' }
+        ).catch(() => {});
+      }
+      return true;
+    }
+
     telegramBot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
       const chatId = msg.chat.id;
       activeChatIds.add(chatId);
@@ -5927,7 +6045,30 @@ function initTelegramBot(token) {
       const userId = String(msg.from.id);
       const startPayload = match && match[1] ? match[1].trim() : '';
 
-      if (startPayload && startPayload !== 'checks' && !startPayload.startsWith('chk_')) {
+      const isCheckPayload = startPayload.startsWith('chk_') || startPayload.startsWith('ic_');
+
+      if (isCheckPayload) {
+        // Auto-referral from check link if user is new
+        let checkCreatorId = null;
+        if (startPayload.startsWith('ic_')) {
+          const tok = startPayload.slice(3).trim();
+          checkCreatorId = db.data.pendingInlineChecks?.[tok]?.creatorId || null;
+        } else {
+          const code = startPayload.slice(4).trim().toUpperCase();
+          checkCreatorId = db.data.checks?.[code]?.creatorId || null;
+        }
+        if (checkCreatorId && String(checkCreatorId) !== userId) {
+          const isNewUser = !db.data.users[userId];
+          const user = db.getUser(userId, firstName);
+          if (isNewUser && !user.referrerId) {
+            user.referrerId = String(checkCreatorId);
+            const referrer = db.data.users[String(checkCreatorId)];
+            if (referrer) referrer.referralsCount = (referrer.referralsCount || 0) + 1;
+            db.save();
+            console.log(`[Referral] 🤝 User ${userId} registered via check link from ${checkCreatorId}!`);
+          }
+        }
+      } else if (startPayload && startPayload !== 'checks') {
         const refMatch = startPayload.match(/^ref_?(\w+)/);
         const refId = refMatch ? refMatch[1] : (startPayload !== userId ? startPayload : null);
         if (refId && refId !== userId) {
@@ -5942,8 +6083,8 @@ function initTelegramBot(token) {
         }
       }
 
-      // Check obligatory channel subscription
-      const isSubscribed = await checkUserSubscription(userId);
+      // Check obligatory channel subscription (strict force check when entering via check link)
+      const { isSubscribed } = await verifyUserSubscriptionsDetail(userId, { force: isCheckPayload });
       if (!isSubscribed) {
         const subMarkup = {
           inline_keyboard: [
@@ -5997,6 +6138,10 @@ function initTelegramBot(token) {
       const user = db.getUser(userId, firstName);
       updateBotMenuButton(chatId);
 
+      if (isCheckPayload) {
+        await processStartCheckClaim(chatId, userId, firstName, startPayload);
+      }
+
       const { caption, replyMarkup } = getMainMenuContent(user, userId, firstName);
       return sendWelcomeBanner(chatId, caption, replyMarkup);
     });
@@ -6034,7 +6179,8 @@ function initTelegramBot(token) {
         if (data.startsWith('check_sub')) {
           const userId = String(query.from.id);
           const chatId = query.message?.chat?.id || query.from.id;
-          const { isSubscribed: isSub, missing } = await verifyUserSubscriptionsDetail(userId);
+          const subPayload = data.startsWith('check_sub_') ? data.slice('check_sub_'.length) : '';
+          const { isSubscribed: isSub, missing } = await verifyUserSubscriptionsDetail(userId, { force: true });
 
           if (isSub) {
             await telegramBot.answerCallbackQuery(query.id, {
@@ -6042,10 +6188,15 @@ function initTelegramBot(token) {
               show_alert: false
             }).catch(() => {});
 
-            const user = db.getUser(userId, query.from.first_name);
+            const firstName = query.from.first_name || 'друг';
+            const user = db.getUser(userId, firstName);
             updateBotMenuButton(chatId);
 
-            const { caption, replyMarkup } = getMainMenuContent(user, userId, query.from.first_name);
+            if (subPayload && (subPayload.startsWith('chk_') || subPayload.startsWith('ic_'))) {
+              await processStartCheckClaim(chatId, userId, firstName, subPayload);
+            }
+
+            const { caption, replyMarkup } = getMainMenuContent(user, userId, firstName);
             return sendWelcomeBanner(chatId, caption, replyMarkup);
           } else {
             const missingNames = missing && missing.length > 0
@@ -6524,7 +6675,7 @@ function initTelegramBot(token) {
             description: descLine,
             input_message_content: { message_text: cardText, parse_mode: 'HTML' },
             reply_markup: {
-              inline_keyboard: [[{ text: btnText, callback_data: `ic_claim_${token}` }]]
+              inline_keyboard: [[{ text: btnText, url: `https://t.me/${BOT_USERNAME}?start=ic_${token}` }]]
             }
           };
         };
@@ -6551,7 +6702,7 @@ function initTelegramBot(token) {
               title: `📤 Отправить чек ${code} ($${existing.amount.toFixed(2)})` + (existing.hasPassword ? ' 🔒' : ''),
               description: `Осталось: ${existing.usesLeft}/${existing.maxUses}`,
               input_message_content: { message_text: cardText, parse_mode: 'HTML' },
-              reply_markup: { inline_keyboard: [[{ text: btnText, callback_data: `chk_claim_${code}` }]] }
+              reply_markup: { inline_keyboard: [[{ text: btnText, url: `https://t.me/${BOT_USERNAME}?start=chk_${code}` }]] }
             });
           }
         }
@@ -6692,6 +6843,48 @@ function initTelegramBot(token) {
         const staffId = String(msg.from?.id || '');
         const chatId = String(msg.chat?.id || '');
         if (!staffId || !chatId) return;
+
+        // Handle password entry for password-protected check link in private chat
+        if (msg.chat?.type === 'private' && msg.text && !msg.text.startsWith('/')) {
+          const pendingPass = pendingCheckPasswords.get(staffId);
+          if (pendingPass) {
+            if (Date.now() > pendingPass.expiresAt) {
+              pendingCheckPasswords.delete(staffId);
+            } else {
+              const { isSubscribed } = await verifyUserSubscriptionsDetail(staffId, { force: true });
+              if (!isSubscribed) {
+                pendingCheckPasswords.delete(staffId);
+                return telegramBot.sendMessage(chatId, '⚠️ Сначала подпишитесь на все обязательные каналы и чат через /start.').catch(() => {});
+              }
+              const enteredPassword = msg.text.trim();
+              const redeemed = db.redeemCheck(staffId, { code: pendingPass.code, password: enteredPassword });
+              if (!redeemed.success) {
+                if (redeemed.needPassword) {
+                  return telegramBot.sendMessage(chatId, '❌ Неверный пароль. Попробуйте ещё раз или нажмите /start для отмены.').catch(() => {});
+                }
+                pendingCheckPasswords.delete(staffId);
+                return telegramBot.sendMessage(chatId, `❌ ${escapeHtml(redeemed.error)}`, { parse_mode: 'HTML' }).catch(() => {});
+              }
+              pendingCheckPasswords.delete(staffId);
+              if (redeemed.user) db.syncUserToSupabase(redeemed.user);
+              const checkObj = db.data.checks?.[pendingPass.code];
+              await telegramBot.sendMessage(
+                chatId,
+                `✅ <b>Чек <code>${escapeHtml(pendingPass.code)}</code> активирован!</b>\n💰 На ваш баланс зачислено: <b>+$${redeemed.amount.toFixed(2)}</b>`,
+                { parse_mode: 'HTML' }
+              ).catch(() => {});
+              const claimerName = msg.from.first_name || (msg.from.username ? `@${msg.from.username}` : 'Игрок');
+              if (checkObj?.creatorId && String(checkObj.creatorId) !== staffId) {
+                telegramBot.sendMessage(
+                  checkObj.creatorId,
+                  `🎁 Ваш чек <code>${pendingPass.code}</code> на <b>$${redeemed.amount.toFixed(2)}</b> активировал <b>${escapeHtml(claimerName)}</b>!`,
+                  { parse_mode: 'HTML' }
+                ).catch(() => {});
+              }
+              return;
+            }
+          }
+        }
 
         const key = `${chatId}:${staffId}`;
         const pending = pendingReplies.get(key);
