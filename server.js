@@ -1840,8 +1840,9 @@ class DatabaseManager {
     const totalCredited = parseFloat((amt + bonusAmount).toFixed(2));
     user.balance = parseFloat(((user.balance || 0) + totalCredited).toFixed(2));
     user.totalDeposited = parseFloat(((user.totalDeposited || 0) + amt).toFixed(2));
-    // Wager requirement: deposit amount + any bonus percentage added to deposit
-    user.wagerRequired = parseFloat(((user.wagerRequired || 0) + totalCredited).toFixed(2));
+    // Wager requirement: 1.5x of deposited/credited amount
+    const wagerToAdd = parseFloat((totalCredited * 1.5).toFixed(2));
+    user.wagerRequired = parseFloat(((user.wagerRequired || 0) + wagerToAdd).toFixed(2));
 
     const dateStr = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
     const methodName = method === 'xrocket' ? 'xRocket' : 'CryptoBot';
