@@ -3,7 +3,7 @@ import { useApp } from '@/context/AppContext';
 import { CheckIcon, CloseIcon, TetherIcon } from '@/shared/ui/Icons';
 
 export default function WithdrawModal() {
-  const { setActiveModal, closeModal, isClosingModal, balance, setBalance, showToast, wagerRequired, tgUser, getAuthHeaders } = useApp();
+  const { setActiveModal, closeModal, isClosingModal, balance, setBalance, showToast, wagerRequired, userStats, tgUser, getAuthHeaders } = useApp();
   const [paymentMethod, setPaymentMethod] = useState('cryptobot'); // 'cryptobot' | 'xrocket' | 'laveshka' | 'usdt_trc20' | 'gram_ton'
   const [amount, setAmount] = useState('50');
   const [walletAddress, setWalletAddress] = useState('');
@@ -15,6 +15,12 @@ export default function WithdrawModal() {
   const handleWithdraw = async () => {
     const num = parseFloat(amount);
     if (isNaN(num) || num <= 0) return;
+    const totalDeposits = parseFloat(String(userStats?.totalDeposits || 0)) || 0;
+    if (totalDeposits < 5) {
+      const remainingDep = Math.max(0, 5 - totalDeposits);
+      showToast(`❌ Вывод доступен только при депозите от $5.00! Пополните ещё на $${remainingDep.toFixed(2)}`, true);
+      return;
+    }
     if (wagerRequired > 0) {
       showToast(`❌ Вывод недоступен! Отыграйте еще $${wagerRequired.toFixed(2)}`, true);
       return;
@@ -273,23 +279,69 @@ export default function WithdrawModal() {
             </div>
           </div>
 
+          {/* Minimum Deposit Requirement Status Box */}
+          {(parseFloat(String(userStats?.totalDeposits || 0)) || 0) < 5 && (
+            <div style={{
+              background: 'rgba(255, 77, 77, 0.08)',
+              border: '1px solid rgba(255, 77, 77, 0.3)',
+              borderRadius: '12px',
+              padding: '10px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span style={{ fontSize: '18px' }}>🔒</span>
+                <div>
+                  <div style={{ fontSize: '12px', fontWeight: '700', color: '#ff5252' }}>
+                    Требуется депозит от $5.00
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#8a8f99' }}>
+                    Пополнено: <span style={{ color: '#fff', fontWeight: '700' }}>${(parseFloat(String(userStats?.totalDeposits || 0)) || 0).toFixed(2)}</span> / $5.00
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal('deposit')}
+                style={{
+                  background: 'rgba(0, 230, 153, 0.16)',
+                  color: '#00e699',
+                  border: '1px solid rgba(0, 230, 153, 0.35)',
+                  padding: '5px 10px',
+                  borderRadius: '8px',
+                  fontSize: '11px',
+                  fontWeight: '700',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Пополнить
+              </button>
+            </div>
+          )}
+
           {/* Submit Button */}
           <button 
             type="button"
             className="banner-btn deposit-submit-btn"
+            style={(parseFloat(String(userStats?.totalDeposits || 0)) || 0) < 5 ? { background: 'linear-gradient(135deg, rgba(255, 77, 77, 0.3), rgba(211, 47, 47, 0.5))', border: '1px solid rgba(255, 77, 77, 0.5)', color: '#ffb3b3' } : {}}
             disabled={isSubmitting}
             onClick={handleWithdraw}
           >
             {isSubmitting ? 'Отправка заявки...' : (
-              paymentMethod === 'cryptobot'
-                ? `Запросить чек CryptoBot ($${amount})`
-                : paymentMethod === 'xrocket'
-                  ? `Запросить чек xRocket ($${amount})`
-                  : paymentMethod === 'laveshka'
-                    ? `Запросить чек Lave Pay ($${amount})`
-                    : paymentMethod === 'usdt_trc20' 
-                      ? 'Запросить вывод на USDT TRC-20' 
-                      : 'Запросить вывод на Gram (TON)'
+              (parseFloat(String(userStats?.totalDeposits || 0)) || 0) < 5
+                ? 'Нужен депозит от 5.00 USDT'
+                : (paymentMethod === 'cryptobot'
+                  ? `Запросить чек CryptoBot ($${amount})`
+                  : paymentMethod === 'xrocket'
+                    ? `Запросить чек xRocket ($${amount})`
+                    : paymentMethod === 'laveshka'
+                      ? `Запросить чек Lave Pay ($${amount})`
+                      : paymentMethod === 'usdt_trc20' 
+                        ? 'Запросить вывод на USDT TRC-20' 
+                        : 'Запросить вывод на Gram (TON)')
             )}
           </button>
         </div>

@@ -11,6 +11,7 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
     addBalance, 
     showToast, 
     tgUser, 
+    userStats,
     setUserStats, 
     setHistoryItems, 
     depositBonusPercent, 
@@ -253,6 +254,12 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
       }
     } else {
       // 3. WITHDRAWAL
+      const totalDeposits = parseFloat(String(userStats?.totalDeposits || 0)) || 0;
+      if (totalDeposits < 5) {
+        const remainingDep = Math.max(0, 5 - totalDeposits);
+        showToast(`❌ Вывод доступен только при депозите от $5.00! Пополните ещё на $${remainingDep.toFixed(2)}`, true);
+        return;
+      }
       if (wagerRequired > 0) {
         showToast(`❌ Вывод недоступен! Отыграйте еще $${wagerRequired.toFixed(2)}`, true);
         return;
@@ -641,6 +648,49 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
                 </div>
               )}
 
+              {/* Minimum Deposit & Wager Requirement Status Boxes */}
+              {mode === 'withdraw' && (parseFloat(String(userStats?.totalDeposits || 0)) || 0) < 5 && (
+                <div style={{
+                  background: 'rgba(255, 77, 77, 0.08)',
+                  border: '1px solid rgba(255, 77, 77, 0.3)',
+                  borderRadius: '12px',
+                  padding: '10px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '18px' }}>🔒</span>
+                    <div>
+                      <div style={{ fontSize: '12px', fontWeight: '700', color: '#ff5252' }}>
+                        Требуется депозит от $5.00
+                      </div>
+                      <div style={{ fontSize: '11px', color: '#8a8f99' }}>
+                        Пополнено: <span style={{ color: '#fff', fontWeight: '700' }}>${(parseFloat(String(userStats?.totalDeposits || 0)) || 0).toFixed(2)}</span> / $5.00
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTab('deposit')}
+                    style={{
+                      background: 'rgba(0, 230, 153, 0.16)',
+                      color: '#00e699',
+                      border: '1px solid rgba(0, 230, 153, 0.35)',
+                      padding: '5px 10px',
+                      borderRadius: '8px',
+                      fontSize: '11px',
+                      fontWeight: '700',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    Пополнить
+                  </button>
+                </div>
+              )}
+
               {/* Wager Requirement Status Box */}
               {mode === 'withdraw' && (
                 <div style={{
@@ -741,18 +791,20 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
               {/* Submit Button */}
               <button 
                 className="banner-btn deposit-submit-btn"
-                style={mode === 'withdraw' && wagerRequired > 0 ? { background: 'linear-gradient(135deg, rgba(255, 77, 77, 0.3), rgba(211, 47, 47, 0.5))', border: '1px solid rgba(255, 77, 77, 0.5)', color: '#ffb3b3' } : {}}
+                style={mode === 'withdraw' && ((parseFloat(String(userStats?.totalDeposits || 0)) || 0) < 5 || wagerRequired > 0) ? { background: 'linear-gradient(135deg, rgba(255, 77, 77, 0.3), rgba(211, 47, 47, 0.5))', border: '1px solid rgba(255, 77, 77, 0.5)', color: '#ffb3b3' } : {}}
                 onClick={handleProceedToPayment}
                 disabled={isCreating}
               >
                 {isCreating ? 'Создание счета...' : (
                   mode === 'deposit' 
                     ? `Получить реквизиты (${paymentMethod === 'usdt_trc20' ? 'USDT TRC-20' : paymentMethod === 'gram_ton' ? 'Gram (TON)' : paymentMethod === 'xrocket' ? 'xRocket' : paymentMethod === 'laveshka' ? 'Lave Pay' : 'CryptoBot'})` 
-                    : (wagerRequired > 0 
-                        ? `Отыграйте еще ${wagerRequired.toFixed(2)} USDT` 
-                        : (paymentMethod === 'usdt_trc20' || paymentMethod === 'gram_ton')
-                            ? `Отправить заявку на вывод (${paymentMethod === 'usdt_trc20' ? 'USDT' : 'Gram'})`
-                            : `Вывести через ${paymentMethod === 'xrocket' ? 'xRocket' : paymentMethod === 'laveshka' ? 'Lave Pay (@laveshka)' : 'CryptoBot'}`)
+                    : ((parseFloat(String(userStats?.totalDeposits || 0)) || 0) < 5
+                        ? `Нужен депозит от 5.00 USDT`
+                        : (wagerRequired > 0 
+                            ? `Отыграйте еще ${wagerRequired.toFixed(2)} USDT` 
+                            : (paymentMethod === 'usdt_trc20' || paymentMethod === 'gram_ton')
+                                ? `Отправить заявку на вывод (${paymentMethod === 'usdt_trc20' ? 'USDT' : 'Gram'})`
+                                : `Вывести через ${paymentMethod === 'xrocket' ? 'xRocket' : paymentMethod === 'laveshka' ? 'Lave Pay (@laveshka)' : 'CryptoBot'}`))
                 )}
               </button>
             </div>

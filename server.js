@@ -4035,6 +4035,14 @@ app.post('/api/payments/withdraw', async (req, res) => {
     }
 
     const user = db.getUser(withdrawalUserId);
+    const totalDeposited = parseFloat(user.totalDeposited || 0);
+    if (totalDeposited < 5) {
+      const remainingDep = Math.max(0, 5 - totalDeposited);
+      return res.status(400).json({
+        error: `Вывод доступен только при депозите от $5.00! Пополните баланс ещё на $${remainingDep.toFixed(2)}`
+      });
+    }
+
     if ((user.balance || 0) < numAmount) {
       return res.status(400).json({ error: 'Недостаточно средств на балансе' });
     }
