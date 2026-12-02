@@ -5752,7 +5752,7 @@ const GAME_CONFIG = {
       three_lemons:  { label: '3 Лимона',           mult: 64.0, check: v => v === 43 },
       three_grapes:  { label: '3 Винограда',        mult: 64.0, check: v => v === 22 },
       three_bars:    { label: '3 Бара',             mult: 64.0, check: v => v === 1 },
-      any_combo:     { label: 'Любая комбинация',   mult: 16.0, check: v => [1, 22, 43, 64].includes(v) },
+      any_combo:     { label: 'Любая комбинация',   mult: 16.0, checkMulti: vals => [1, 22, 43, 64].includes(vals[0]) },
       unique:        { label: 'Уникальные символы', mult: 2.66, mult2: 7.11, check: v => {
         const r1 = (v - 1) & 3, r2 = ((v - 1) >> 2) & 3, r3 = ((v - 1) >> 4) & 3;
         return r1 !== r2 && r2 !== r3 && r1 !== r3;
