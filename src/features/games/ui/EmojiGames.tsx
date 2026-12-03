@@ -401,7 +401,7 @@ function OutcomePicker({ game, selectedOutcome, throwsCount, onSelect, onSelectT
 
 // ─── Game screen ──────────────────────────────────────────────────────────────
 function GameScreen({ gameId, onSelectGame, onBack, onBackToLobby }) {
-  const { balance, setBalance, showToast, tgUser, getAuthHeaders } = useApp();
+  const { balance, setBalance, setWagerRequired, setTotalTurnover, showToast, tgUser, getAuthHeaders } = useApp();
   const game = GAMES.find(g => g.id === gameId);
 
   const [selectedOutcome, setSelectedOutcome] = useState(game?.outcomes[0]?.key || '');
@@ -476,6 +476,8 @@ function GameScreen({ gameId, onSelectGame, onBack, onBackToLobby }) {
       if (data.success) {
         setLastResult(data);
         if (typeof data.balance === 'number') setBalance(data.balance);
+        if (typeof data.wagerRequired === 'number') setWagerRequired(data.wagerRequired);
+        if (typeof data.totalTurnover === 'number') setTotalTurnover(data.totalTurnover);
       } else {
         setIsAnimating(false);
         rollingRef.current = false;

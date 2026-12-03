@@ -2776,6 +2776,9 @@ app.post('/api/games/emoji-roll', (req, res) => {
   if (!user.stats) user.stats = {};
   user.stats.gamesPlayed = (user.stats.gamesPlayed || 0) + 1;
   user.totalTurnover = parseFloat(((user.totalTurnover || 0) + bet).toFixed(2));
+  if (user.wagerRequired && user.wagerRequired > 0) {
+    user.wagerRequired = parseFloat(Math.max(0, user.wagerRequired - bet).toFixed(2));
+  }
   user.lastSeen = new Date().toISOString();
   user.currentGame = cfg.name;
 
@@ -2815,7 +2818,9 @@ app.post('/api/games/emoji-roll', (req, res) => {
     isWin,
     multiplier: mult,
     winAmount,
-    balance: user.balance
+    balance: user.balance,
+    wagerRequired: parseFloat((user.wagerRequired || 0).toFixed(2)),
+    totalTurnover: user.totalTurnover
   });
 });
 
