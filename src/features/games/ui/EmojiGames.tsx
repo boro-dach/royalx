@@ -197,14 +197,17 @@ function triggerHaptic(style: any = 'medium') {
 
 // ─── Slots visual result ──────────────────────────────────────────────────────
 function getSlotsResult(val) {
-  if (val === 64) return { label: '🍋 🍋 🍋', tier: '777 — ДЖЕКПОТ!', mult: '×25', color: '#facc15' };
-  if ([1, 22, 43].includes(val)) return { label: '🍒 🍒 🍒', tier: '3 одинаковых', mult: '×5', color: '#f87171' };
-  if (val % 16 === 0 || val === 32 || val === 48) return { label: '🍊 🍊 🔔', tier: '2 одинаковых', mult: '×1.8', color: '#fb923c' };
-  const syms = ['🍒', '🍊', '🍋', '🍇', '🔔', '⭐', '7️⃣'];
-  const s1 = syms[val % syms.length];
-  const s2 = syms[(val + 2) % syms.length];
-  const s3 = syms[(val + 4) % syms.length];
-  return { label: `${s1} ${s2} ${s3}`, tier: 'Нет совпадений', mult: null, color: '#8a8f99' };
+  const syms = ['🍫', '🍇', '🍋', '7️⃣'];
+  const r1 = (val - 1) & 3;
+  const r2 = ((val - 1) >> 2) & 3;
+  const r3 = ((val - 1) >> 4) & 3;
+  const label = `${syms[r1]} ${syms[r2]} ${syms[r3]}`;
+  if (val === 64) return { label, tier: '777 — ДЖЕКПОТ!', mult: '×64', color: '#facc15' };
+  if (val === 43) return { label, tier: '3 Лимона!', mult: '×64', color: '#facc15' };
+  if (val === 22) return { label, tier: '3 Винограда!', mult: '×64', color: '#a78bfa' };
+  if (val === 1)  return { label, tier: '3 Бара!', mult: '×64', color: '#f87171' };
+  if (r1 !== r2 && r2 !== r3 && r1 !== r3) return { label, tier: 'Уникальные символы', mult: '×2.66', color: '#38bdf8' };
+  return { label, tier: '2 одинаковых', mult: null, color: '#fb923c' };
 }
 
 function getResultText(gameId, val, isWin) {

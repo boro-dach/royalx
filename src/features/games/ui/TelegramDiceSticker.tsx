@@ -80,7 +80,8 @@ export default function TelegramDiceSticker({
 
   // ─── Slot machine multi-layer composition ───
   if (gameId === 'slots') {
-    const map = [1, 2, 3, 0];
+    // Telegram Slots (1..64): 0=BAR (+2), 1=Grape (+3), 2=Lemon (+4), 3=Seven (+0)
+    const map = [2, 3, 4, 0];
     const val = resultValue || 1;
     const isJackpot = val === 64;
 
@@ -111,19 +112,19 @@ export default function TelegramDiceSticker({
       ? `/stickers/slots/slots_${leftIdx}.webp?t=${animTimestamp}`
       : isWaiting
       ? '/stickers/slots/slots_8.webp'
-      : `/stickers/slots/slots_${leftIdx}_static.webp`;
+      : `/stickers/slots/slots_${isJackpot ? 4 : leftIdx}_static.webp`;
 
     const centerReelSrc = isSpinning
       ? `/stickers/slots/slots_${centerIdx}.webp?t=${animTimestamp}`
       : isWaiting
       ? '/stickers/slots/slots_14.webp'
-      : `/stickers/slots/slots_${centerIdx}_static.webp`;
+      : `/stickers/slots/slots_${isJackpot ? 10 : centerIdx}_static.webp`;
 
     const rightReelSrc = isSpinning
       ? `/stickers/slots/slots_${rightIdx}.webp?t=${animTimestamp}`
       : isWaiting
       ? '/stickers/slots/slots_20.webp'
-      : `/stickers/slots/slots_${rightIdx}_static.webp`;
+      : `/stickers/slots/slots_${isJackpot ? 16 : rightIdx}_static.webp`;
 
     return (
       <div
