@@ -609,6 +609,8 @@ const LAVEPAY_PAY_URL = process.env.LAVEPAY_PAY_URL || 'https://t.me/laveshka';
 const LAVEPAY_KEY = process.env.LAVEPAY_KEY || process.env.LAVE_KEY || '';
 const LAVEPAY_WEBHOOK_SECRET = process.env.LAVEPAY_WEBHOOK_SECRET || process.env.LAVE_WEBHOOK_SECRET || '';
 const LAVEPAY_BASE_URL = 'https://laveshka.io/merchant/v1';
+const STARS_PER_USD = Math.max(1, parseFloat(process.env.STARS_PER_USD) || 75);
+const GIFTS_RECEIVER_USERNAME = (process.env.GIFTS_RECEIVER_USERNAME || SUPPORT_USERNAME || 'rxhelpmate').replace(/^@/, '');
 
 const GAME_CHAT_ID = process.env.COMMUNITY_CHAT_ID || process.env.GAME_CHAT_ID || '-1004342464565';
 const BETS_CHANNEL_ID = process.env.BETS_CHANNEL_ID || '-1003974356935';
@@ -1845,7 +1847,16 @@ class DatabaseManager {
     user.wagerRequired = parseFloat(((user.wagerRequired || 0) + wagerToAdd).toFixed(2));
 
     const dateStr = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-    const methodName = method === 'xrocket' ? 'xRocket' : 'CryptoBot';
+    const methodNames = {
+      xrocket: 'xRocket',
+      cryptobot: 'CryptoBot',
+      laveshka: 'Lave Pay',
+      stars: 'Telegram Stars',
+      gifts: 'Telegram Подарки',
+      usdt_trc20: 'USDT TRC-20',
+      gram_ton: 'Gram (TON)'
+    };
+    const methodName = methodNames[method] || method || 'CryptoBot';
 
     user.history.unshift({
       id: Date.now() + Math.floor(Math.random() * 1000),
@@ -1899,7 +1910,16 @@ class DatabaseManager {
     user.totalWithdrawn = parseFloat(((user.totalWithdrawn || 0) + amt).toFixed(2));
 
     const dateStr = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-    const methodName = method === 'xrocket' ? 'xRocket' : 'CryptoBot';
+    const methodNames = {
+      xrocket: 'xRocket',
+      cryptobot: 'CryptoBot',
+      laveshka: 'Lave Pay',
+      stars: 'Telegram Stars',
+      gifts: 'Telegram Подарки',
+      usdt_trc20: 'USDT TRC-20',
+      gram_ton: 'Gram (TON)'
+    };
+    const methodName = methodNames[method] || method || 'CryptoBot';
 
     user.history.unshift({
       id: Date.now() + Math.floor(Math.random() * 1000),
@@ -2034,7 +2054,9 @@ app.get('/api/config', (req, res) => {
     xrocketPayUrl: XROCKET_PAY_URL,
     cryptobotPayUrl: CRYPTOBOT_PAY_URL,
     trc20Wallet: db.data.settings?.trc20Wallet || DEFAULT_TRC20,
-    tonWallet: db.data.settings?.tonWallet || DEFAULT_TON
+    tonWallet: db.data.settings?.tonWallet || DEFAULT_TON,
+    starsPerUsd: STARS_PER_USD,
+    giftsReceiverUsername: GIFTS_RECEIVER_USERNAME
   });
 });
 
@@ -2971,11 +2993,68 @@ app.post('/api/payments/create-invoice', async (req, res) => {
     const amount = parseFloat(req.body.amount);
     const numAmount = amount;
 
-    if (isNaN(numAmount) || numAmount < 0.5) {
-      return res.status(400).json({ error: 'Минимальная сумма пополнения $0.50' });
+    if (isNaN(numAmount) || numAmount < 1) {
+      return res.status(400).json({ error: 'Минимальная сумма пополнения — $1.00' });
     }
 
     console.log(`[Payment] 💳 Creating invoice for user ${userId}: $${numAmount} via ${method}`);
+
+    if (method === 'stars') {
+      if (!BOT_TOKEN) {
+        return res.status(500).json({ error: 'Telegram Bot не настроен для оплаты звёздами' });
+      }
+      const starsAmount = Math.max(1, Math.round(numAmount * STARS_PER_USD));
+      const invoiceId = `STR-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+      const payload = JSON.stringify({
+        invoiceId,
+        userId: String(userId),
+        usdAmount: numAmount,
+        starsAmount
+      });
+
+      const tgRes = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/createInvoiceLink`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Пополнение Royal X',
+          description: `Пополнение баланса на $${numAmount.toFixed(2)} USD (${starsAmount} ⭐)`,
+          payload,
+          provider_token: '',
+          currency: 'XTR',
+          prices: [{ label: `Баланс $${numAmount.toFixed(2)}`, amount: starsAmount }]
+        })
+      });
+      const tgData = await tgRes.json();
+      if (!tgRes.ok || !tgData.ok || !tgData.result) {
+        console.error('[Stars] createInvoiceLink error:', tgData);
+        return res.status(500).json({ error: tgData.description || 'Не удалось создать счёт в Telegram Stars' });
+      }
+
+      const payUrl = tgData.result;
+      if (!db.data.invoices) db.data.invoices = {};
+      db.data.invoices[invoiceId] = {
+        invoiceId,
+        userId: String(userId),
+        method: 'stars',
+        amount: numAmount,
+        starsAmount,
+        status: 'active',
+        payUrl,
+        createdAt: Date.now()
+      };
+      db.save();
+
+      console.log(`[Stars] ⭐ Invoice #${invoiceId} created: ${starsAmount} XTR ($${numAmount.toFixed(2)}) for user ${userId}`);
+      return res.json({
+        success: true,
+        invoiceId,
+        payUrl,
+        amount: numAmount,
+        starsAmount,
+        starsPerUsd: STARS_PER_USD,
+        method: 'stars'
+      });
+    }
 
     if (method === 'laveshka') {
       const orderId = `rx_${userId}_${Date.now()}`;
@@ -3239,7 +3318,12 @@ app.post('/api/payments/check-invoice', async (req, res) => {
 
     const inv = db.data.invoices[invoiceId];
     if (inv && inv.status === 'paid') {
-      return res.json({ paid: true, message: 'Счёт уже оплачен' });
+      const paidUser = db.getUser(inv.userId || userId);
+      return res.json({ paid: true, amount: inv.amount, user: paidUser, message: 'Счёт уже оплачен' });
+    }
+
+    if (method === 'stars' || (inv && inv.method === 'stars')) {
+      return res.json({ paid: false, message: 'Оплата звёздами пока не подтверждена' });
     }
 
     let isPaid = false;
@@ -3438,6 +3522,82 @@ app.get('/api/payments/crypto-rates', async (req, res) => {
 });
 
 // ==========================================
+// TELEGRAM GIFTS DEPOSIT REQUESTS
+// ==========================================
+app.post('/api/payments/gift-deposit', async (req, res) => {
+  try {
+    const userId = String(req.userId || req.body?.userId || '').trim();
+    if (!userId) return res.status(401).json({ error: 'Требуется авторизация' });
+    if (req.userId && req.body?.userId && String(req.body.userId) !== String(req.userId)) {
+      return res.status(403).json({ error: 'Запрещено создавать заявку от имени другого пользователя' });
+    }
+
+    const numAmount = parseFloat(req.body?.amount);
+    if (isNaN(numAmount) || numAmount < 1) {
+      return res.status(400).json({ error: 'Минимальная сумма пополнения подарком — $1.00' });
+    }
+
+    const giftInfo = String(req.body?.giftInfo || '').trim().slice(0, 300);
+    if (!giftInfo) {
+      return res.status(400).json({ error: 'Укажите название или ссылку на отправленный подарок' });
+    }
+
+    const user = db.getUser(userId);
+    const giftId = `GIFT-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+    const record = {
+      id: giftId,
+      userId,
+      userName: user.name || `Игрок #${userId}`,
+      amount: parseFloat(numAmount.toFixed(2)),
+      giftInfo,
+      status: 'pending',
+      createdAt: new Date().toISOString()
+    };
+
+    if (!db.data.giftDeposits) db.data.giftDeposits = {};
+    db.data.giftDeposits[giftId] = record;
+    db.save();
+
+    if (telegramBot) {
+      const safeId = escapeHtml(giftId);
+      const safeUser = escapeHtml(record.userName);
+      const safeUid = escapeHtml(userId);
+      const safeInfo = escapeHtml(giftInfo);
+      const text =
+`🎁 <b>Новая заявка на пополнение подарком #${safeId}</b>
+
+👤 <b>Игрок:</b> ${safeUser} (ID: <code>${safeUid}</code>)
+💰 <b>Оценка суммы:</b> <b>$${record.amount.toFixed(2)} USDT</b>
+🔗 <b>Подарок:</b> ${safeInfo}
+📬 <b>Аккаунт приёма:</b> @${escapeHtml(GIFTS_RECEIVER_USERNAME)}
+
+<i>Проверьте получение подарка и выберите действие:</i>`;
+      const markup = {
+        inline_keyboard: [[
+          { text: `✅ Одобрить (+$${record.amount.toFixed(2)})`, callback_data: `g_appr_${giftId}` },
+          { text: '❌ Отказать', callback_data: `g_rejc_${giftId}` }
+        ]]
+      };
+      const targetGroup = db.data.settings?.adminGroupId;
+      if (targetGroup) {
+        telegramBot.sendMessage(targetGroup, text, { parse_mode: 'HTML', reply_markup: markup }).catch(() => {});
+      } else {
+        const admins = db.data.admins || DEFAULT_ADMINS;
+        for (const aId of admins) {
+          telegramBot.sendMessage(aId, text, { parse_mode: 'HTML', reply_markup: markup }).catch(() => {});
+        }
+      }
+    }
+
+    console.log(`[GiftDeposit] 🎁 Request #${giftId} created: $${record.amount.toFixed(2)} by user ${userId} (${giftInfo})`);
+    return res.json({ success: true, giftId, amount: record.amount, status: 'pending' });
+  } catch (err) {
+    console.error('[GiftDeposit] Error:', err.message);
+    return res.status(500).json({ error: 'Ошибка создания заявки на пополнение подарком' });
+  }
+});
+
+// ==========================================
 // DIRECT ON-CHAIN PAYMENTS (USDT TRC-20 & GRAM/TON)
 // ==========================================
 app.post('/api/payments/create-direct-invoice', async (req, res) => {
@@ -3448,14 +3608,13 @@ app.post('/api/payments/create-direct-invoice', async (req, res) => {
       return res.status(400).json({ error: 'Некорректная сумма пополнения' });
     }
 
-    // Minimum deposit rules requested by user:
-    // USDT TRC-20: minimum $5.00
-    // Gram (TON): minimum $1.00
+    // Minimum deposit rules for direct wallet transfers:
+    // USDT TRC-20 & Gram (TON): minimum $5.00
     if (method === 'usdt_trc20' && numAmount < 5) {
       return res.status(400).json({ error: 'Минимальная сумма пополнения USDT TRC-20 — $5.00' });
     }
-    if (method === 'gram_ton' && numAmount < 1) {
-      return res.status(400).json({ error: 'Минимальная сумма пополнения Gram (TON) — $1.00' });
+    if (method === 'gram_ton' && numAmount < 5) {
+      return res.status(400).json({ error: 'Минимальная сумма пополнения Gram (TON) — $5.00' });
     }
 
     const walletAddress = method === 'gram_ton' 
@@ -6536,6 +6695,82 @@ function initTelegramBot(token) {
           });
         }
 
+        // Handle Telegram Gift deposit approvals/rejections: g_appr_ / g_rejc_
+        if (data.startsWith('g_appr_') || data.startsWith('g_rejc_')) {
+          const isGroupTarget = db.data.settings?.adminGroupId && chatId === String(db.data.settings.adminGroupId);
+          if (!db.isAdmin(adminId) && !isGroupTarget) {
+            return telegramBot.answerCallbackQuery(query.id, {
+              text: '❌ У вас нет прав администратора!',
+              show_alert: true
+            });
+          }
+
+          const isApprove = data.startsWith('g_appr_');
+          const giftId = data.replace('g_appr_', '').replace('g_rejc_', '');
+          const gift = db.data.giftDeposits?.[giftId];
+          if (!gift) {
+            return telegramBot.answerCallbackQuery(query.id, {
+              text: '❌ Заявка не найдена.',
+              show_alert: true
+            });
+          }
+          if (gift.status !== 'pending') {
+            return telegramBot.answerCallbackQuery(query.id, {
+              text: `ℹ️ Заявка уже обработана (${gift.status === 'approved' ? 'одобрена' : 'отклонена'}).`,
+              show_alert: true
+            });
+          }
+
+          const adminName = query.from.username ? `@${query.from.username}` : (query.from.first_name || adminId);
+          gift.status = isApprove ? 'approved' : 'rejected';
+          gift.processedBy = adminName;
+          gift.processedAt = new Date().toISOString();
+
+          if (isApprove) {
+            const updatedUser = db.recordDeposit(gift.userId, {
+              amount: gift.amount,
+              method: 'gifts',
+              invoiceId: gift.id
+            });
+            db.syncUserToSupabase(updatedUser).catch(() => {});
+            telegramBot.sendMessage(
+              gift.userId,
+              `✅ <b>Пополнение подарком одобрено!</b>\n\n🎁 Заявка: <code>${escapeHtml(gift.id)}</code>\n💰 Зачислено: <b>+$${gift.amount.toFixed(2)} USDT</b>\n💳 Баланс: <b>$${updatedUser.balance.toFixed(2)} USDT</b>`,
+              { parse_mode: 'HTML' }
+            ).catch(() => {});
+          } else {
+            db.save();
+            telegramBot.sendMessage(
+              gift.userId,
+              `❌ <b>Заявка на пополнение подарком отклонена</b>\n\n🎁 Заявка: <code>${escapeHtml(gift.id)}</code>\n🔗 Подарок: ${escapeHtml(gift.giftInfo)}\n\nЕсли это ошибка, обратитесь в поддержку.`,
+              { parse_mode: 'HTML' }
+            ).catch(() => {});
+          }
+
+          const statusText = isApprove
+            ? `✅ <b>ОДОБРЕНО</b> (${escapeHtml(adminName)})`
+            : `❌ <b>ОТКЛОНЕНО</b> (${escapeHtml(adminName)})`;
+          if (query.message?.chat?.id && query.message?.message_id) {
+            telegramBot.editMessageText(
+              `🎁 <b>Заявка на пополнение подарком #${escapeHtml(gift.id)}</b>\n\n` +
+              `👤 <b>Игрок:</b> ${escapeHtml(gift.userName)} (ID: <code>${escapeHtml(gift.userId)}</code>)\n` +
+              `💰 <b>Сумма:</b> <b>$${gift.amount.toFixed(2)} USDT</b>\n` +
+              `🔗 <b>Подарок:</b> ${escapeHtml(gift.giftInfo)}\n\n` +
+              statusText,
+              {
+                chat_id: query.message.chat.id,
+                message_id: query.message.message_id,
+                parse_mode: 'HTML'
+              }
+            ).catch(() => {});
+          }
+
+          return telegramBot.answerCallbackQuery(query.id, {
+            text: isApprove ? `✅ Пополнение +$${gift.amount.toFixed(2)} зачислено!` : '❌ Заявка отклонена!',
+            show_alert: false
+          });
+        }
+
         if (!data.startsWith('w_appr_') && !data.startsWith('w_rejc_')) {
           return telegramBot.answerCallbackQuery(query.id).catch(() => {});
         }
@@ -6849,10 +7084,70 @@ function initTelegramBot(token) {
     });
 
     // ==========================================
+    // TELEGRAM STARS PAYMENTS (XTR)
+    // ==========================================
+    telegramBot.on('pre_checkout_query', async (query) => {
+      try {
+        let valid = true;
+        if (query.currency === 'XTR' && query.invoice_payload) {
+          const parsed = JSON.parse(query.invoice_payload);
+          const inv = db.data.invoices?.[parsed.invoiceId];
+          if (inv && inv.status === 'paid') valid = false;
+        }
+        await telegramBot.answerPreCheckoutQuery(query.id, valid, valid ? undefined : {
+          error_message: 'Этот счёт уже оплачен.'
+        });
+      } catch (err) {
+        console.error('[Stars] pre_checkout_query error:', err.message);
+        telegramBot.answerPreCheckoutQuery(query.id, true).catch(() => {});
+      }
+    });
+
+    // ==========================================
     // TICKET REPLY INTERCEPTOR
     // ==========================================
     telegramBot.on('message', async (msg) => {
       try {
+        // Handle successful Telegram Stars payment (XTR)
+        if (msg.successful_payment && msg.successful_payment.currency === 'XTR') {
+          try {
+            const sp = msg.successful_payment;
+            const parsed = JSON.parse(sp.invoice_payload || '{}');
+            const invoiceId = parsed.invoiceId;
+            const userId = String(parsed.userId || msg.from?.id || '');
+            const inv = invoiceId ? db.data.invoices?.[invoiceId] : null;
+
+            if (inv && inv.status === 'paid') {
+              console.log(`[Stars] Duplicate successful_payment ignored for ${invoiceId}`);
+              return;
+            }
+
+            const usdAmount = parseFloat(inv?.amount || parsed.usdAmount || (sp.total_amount / STARS_PER_USD) || 0);
+            if (userId && usdAmount > 0) {
+              if (inv) {
+                inv.status = 'paid';
+                inv.paidAt = Date.now();
+                inv.telegramPaymentChargeId = sp.telegram_payment_charge_id;
+              }
+              const updatedUser = db.recordDeposit(userId, {
+                amount: parseFloat(usdAmount.toFixed(2)),
+                method: 'stars',
+                invoiceId: invoiceId || `STR-${Date.now()}`
+              });
+              db.syncUserToSupabase(updatedUser).catch(() => {});
+              console.log(`[Stars] ⭐ Payment confirmed! ${sp.total_amount} XTR -> +$${usdAmount.toFixed(2)} for user ${userId}`);
+              telegramBot.sendMessage(
+                msg.chat.id,
+                `✅ <b>Пополнение через Telegram Stars успешно зачислено!</b>\n\n⭐ Оплачено: <b>${sp.total_amount} звёзд</b>\n💰 Зачислено: <b>+$${usdAmount.toFixed(2)} USDT</b>\n💳 Текущий баланс: <b>$${updatedUser.balance.toFixed(2)} USDT</b>`,
+                { parse_mode: 'HTML' }
+              ).catch(() => {});
+            }
+          } catch (spErr) {
+            console.error('[Stars] successful_payment handling error:', spErr.message);
+          }
+          return;
+        }
+
         // Only handle text/photo/document messages that aren't commands
         const staffId = String(msg.from?.id || '');
         const chatId = String(msg.chat?.id || '');

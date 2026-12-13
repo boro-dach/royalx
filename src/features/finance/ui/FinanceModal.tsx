@@ -40,6 +40,9 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
   const [directTxHash, setDirectTxHash] = useState('');
   const [copiedField, setCopiedField] = useState<any>(null);
   const [tonRate, setTonRate] = useState(1.46);
+  const [starsPerUsd, setStarsPerUsd] = useState(75);
+  const [giftsReceiver, setGiftsReceiver] = useState(APP_CONFIG.supportUsername || 'rxhelpmate');
+  const [giftInfo, setGiftInfo] = useState('');
 
   // Auto-withdrawal check state (CryptoBot check / xRocket)
   const [withdrawCheckUrl, setWithdrawCheckUrl] = useState('');
@@ -51,6 +54,13 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
       .then(r => r.json())
       .then(d => {
         if (d.success && d.tonUsd) setTonRate(d.tonUsd);
+      })
+      .catch(() => {});
+    fetch('/api/config')
+      .then(r => r.json())
+      .then(d => {
+        if (d?.starsPerUsd) setStarsPerUsd(Number(d.starsPerUsd) || 75);
+        if (d?.giftsReceiverUsername) setGiftsReceiver(String(d.giftsReceiverUsername).replace(/^@/, ''));
       })
       .catch(() => {});
   }, []);
@@ -134,6 +144,9 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
     setIsSwitchingTab(true);
     setTimeout(() => {
       setMode(newMode);
+      if (newMode === 'withdraw' && (paymentMethod === 'stars' || paymentMethod === 'gifts')) {
+        setPaymentMethod('cryptobot');
+      }
       setStep('form');
       setAmount(newMode === 'withdraw' ? '10' : '10');
       setIsSwitchingTab(false);
@@ -172,12 +185,110 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
         showToast('❌ Минимальная сумма пополнения USDT TRC-20 — $5.00', true);
         return;
       }
-      if (paymentMethod === 'gram_ton' && num < 1) {
-        showToast('❌ Минимальная сумма пополнения Gram (TON) — $1.00', true);
+      if (paymentMethod === 'gram_ton' && num < 5) {
+        showToast('❌ Минимальная сумма пополнения Gram (TON) — $5.00', true);
         return;
       }
       if (num < 1) {
         showToast('❌ Минимальная сумма пополнения $1.00', true);
+        return;
+      }
+
+      // 0A. Telegram Gifts deposit request
+      if (paymentMethod === 'gifts') {
+        if (!giftInfo.trim()) {
+          showToast('❌ Укажите название или ссылку на отправленный подарок', true);
+          return;
+        }
+        setIsCreating(true);
+        try {
+          const res = await fetch('/api/payments/gift-deposit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+            body: JSON.stringify({
+              userId: tgUser.id || '3982051',
+              amount: num,
+              giftInfo: giftInfo.trim()
+            })
+          });
+          const data = await res.json();
+          if (res.ok && data.success) {
+            showToast(`🎁 Заявка #${data.giftId} отправлена на проверку! Баланс будет зачислен после подтверждения.`);
+            setGiftInfo('');
+            handleClose();
+          } else {
+            showToast(data.error || 'Ошибка создания заявки', true);
+          }
+        } catch (e) {
+          showToast('Ошибка сети при отправке заявки', true);
+        } finally {
+          setIsCreating(false);
+        }
+        return;
+      }
+
+      // 0B. Telegram Stars native invoice (XTR)
+      if (paymentMethod === 'stars') {
+        setIsCreating(true);
+        showToast('Создание счёта в Telegram Stars...');
+        try {
+          const res = await fetch('/api/payments/create-invoice', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+            body: JSON.stringify({
+              userId: tgUser.id || '3982051',
+              method: 'stars',
+              amount: num
+            })
+          });
+          const data = await res.json();
+          if (res.ok && data.success && data.payUrl) {
+            setInvoiceId(data.invoiceId);
+            setPayUrl(data.payUrl);
+            setTimeLeft(900);
+            const openInv = (typeof window !== 'undefined' && (window.Telegram?.WebApp as any)?.openInvoice);
+            if (openInv) {
+              openInv(data.payUrl, async (status: string) => {
+                if (status === 'paid') {
+                  try {
+                    const chkRes = await fetch('/api/payments/check-invoice', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+                      body: JSON.stringify({
+                        userId: tgUser.id || '3982051',
+                        invoiceId: data.invoiceId,
+                        method: 'stars'
+                      })
+                    });
+                    const chk = await chkRes.json();
+                    if (chk.paid && chk.user) {
+                      setBalance(chk.user.balance);
+                      if (chk.user.wagerRequired !== undefined) {
+                        setWagerRequired(parseFloat(chk.user.wagerRequired) || 0.00);
+                      }
+                      setUserStats(prev => ({ ...prev, totalDeposits: chk.user.totalDeposited }));
+                      if (Array.isArray(chk.user.history)) setHistoryItems(chk.user.history);
+                    }
+                  } catch (err) {}
+                  showToast(`✅ Оплата ${data.starsAmount} ⭐ прошла! +$${num.toFixed(2)} зачислено!`);
+                  handleClose();
+                } else if (status === 'cancelled') {
+                  showToast('Оплата отменена', true);
+                } else if (status === 'failed') {
+                  showToast('Не удалось провести оплату звёздами', true);
+                }
+              });
+            } else {
+              setStep('pending');
+            }
+          } else {
+            showToast(data.error || 'Не удалось создать счёт Telegram Stars', true);
+          }
+        } catch (e) {
+          showToast('Ошибка сети при создании счёта Stars', true);
+        } finally {
+          setIsCreating(false);
+        }
         return;
       }
 
@@ -526,7 +637,7 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
                     </div>
                     <div className="payment-sub">
                       {mode === 'deposit' 
-                        ? 'Мин: 1.00 USD • Прямой перевод TON • Без комиссий' 
+                        ? 'Мин: 5.00 USD • Прямой перевод TON • Без комиссий' 
                         : 'Выплата на любой TON/Gram кошелек • Ручная заявка'
                       }
                     </div>
@@ -548,7 +659,7 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
                     <div className="payment-title">xRocket Pay</div>
                     <div className="payment-sub">
                       {mode === 'deposit' 
-                        ? 'Мгновенно через бота • 0% Комиссии • TON / USDT' 
+                        ? 'Мин: 1.00 USD • Мгновенно через бота • 0% Комиссии' 
                         : 'Автовывод на чек xRocket в ЛС • Мин: 5.00 USDT'
                       }
                     </div>
@@ -570,7 +681,7 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
                     <div className="payment-title">CryptoPay (CryptoBot)</div>
                     <div className="payment-sub">
                       {mode === 'deposit' 
-                        ? 'Мгновенно через бота • 0% Комиссии • TON / USDT' 
+                        ? 'Мин: 1.00 USD • Мгновенно через бота • 0% Комиссии' 
                         : 'Автовывод чеком в ЛС • 24/7 • Мин: 5.00 USDT'
                       }
                     </div>
@@ -597,8 +708,8 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
                     </div>
                     <div className="payment-sub">
                       {mode === 'deposit'
-                        ? 'Оплата с баланса Laveshka • 0% Комиссии • Мгновенно'
-                        : 'Вывод на баланс Lave Pay • Мин: 1.00 USDT'
+                        ? 'Мин: 1.00 USD • Оплата с баланса Laveshka • Мгновенно'
+                        : 'Вывод на баланс Lave Pay • Мин: 5.00 USDT'
                       }
                     </div>
                   </div>
@@ -608,6 +719,66 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
                     </div>
                   )}
                 </div>
+
+                {/* 6. Telegram Stars (deposit only) */}
+                {mode === 'deposit' && (
+                  <div 
+                    className={`payment-method-card ${paymentMethod === 'stars' ? 'active' : ''}`}
+                    onClick={() => setPaymentMethod('stars')}
+                  >
+                    <div className="payment-avatar" style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      background: 'linear-gradient(135deg, #fbbf24, #f59e0b)',
+                      fontSize: '20px', fontWeight: 900
+                    }}>⭐</div>
+                    <div style={{ flex: 1 }}>
+                      <div className="payment-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span>Telegram Stars</span>
+                        <span style={{ fontSize: '10px', background: 'rgba(251, 191, 36, 0.2)', color: '#fbbf24', padding: '1px 6px', borderRadius: '4px', fontWeight: '800' }}>
+                          XTR
+                        </span>
+                      </div>
+                      <div className="payment-sub">
+                        Мин: 1.00 USD • 1 USD = {starsPerUsd} ⭐ • Мгновенно
+                      </div>
+                    </div>
+                    {paymentMethod === 'stars' && (
+                      <div className="payment-check-badge">
+                        <CheckIcon size={12} color="#05140d" />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 7. Telegram Gifts (deposit only) */}
+                {mode === 'deposit' && (
+                  <div 
+                    className={`payment-method-card ${paymentMethod === 'gifts' ? 'active' : ''}`}
+                    onClick={() => setPaymentMethod('gifts')}
+                  >
+                    <div className="payment-avatar" style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      background: 'linear-gradient(135deg, #ec4899, #8b5cf6)',
+                      fontSize: '20px', fontWeight: 900
+                    }}>🎁</div>
+                    <div style={{ flex: 1 }}>
+                      <div className="payment-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span>Подарки Telegram</span>
+                        <span style={{ fontSize: '10px', background: 'rgba(139, 92, 246, 0.2)', color: '#c084fc', padding: '1px 6px', borderRadius: '4px', fontWeight: '800' }}>
+                          NFT
+                        </span>
+                      </div>
+                      <div className="payment-sub">
+                        Мин: 1.00 USD • Отправка на @{giftsReceiver} • Проверка админом
+                      </div>
+                    </div>
+                    {paymentMethod === 'gifts' && (
+                      <div className="payment-check-badge">
+                        <CheckIcon size={12} color="#05140d" />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Active Deposit Bonus Banner */}
@@ -754,7 +925,12 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
                 </div>
 
                 <div className="presets-grid">
-                  {(mode === 'withdraw' ? withdrawPresets : (paymentMethod === 'gram_ton' ? ['1', '3', '5', '10', '25', '50'] : ['5', '10', '25', '50', '100', '250'])).map(p => (
+                  {(mode === 'withdraw'
+                    ? withdrawPresets
+                    : ((paymentMethod === 'usdt_trc20' || paymentMethod === 'gram_ton')
+                        ? ['5', '10', '25', '50', '100', '250']
+                        : ['1', '3', '5', '10', '25', '50'])
+                  ).map(p => (
                     <button 
                       key={p} 
                       className={`preset-btn ${amount === p ? 'active' : ''}`}
@@ -766,6 +942,69 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
                   ))}
                 </div>
               </div>
+
+              {/* Telegram Stars Calculation Hint */}
+              {mode === 'deposit' && paymentMethod === 'stars' && (
+                <div style={{
+                  background: 'rgba(251, 191, 36, 0.08)',
+                  border: '1px solid rgba(251, 191, 36, 0.3)',
+                  borderRadius: '12px',
+                  padding: '10px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px'
+                }}>
+                  <div style={{ fontSize: '12px', color: '#fde68a' }}>
+                    К оплате звёздами:
+                  </div>
+                  <div style={{ fontSize: '14px', fontWeight: 800, color: '#fbbf24' }}>
+                    {Math.max(1, Math.round((parseFloat(String(amount || 0)) || 0) * starsPerUsd))} ⭐
+                  </div>
+                </div>
+              )}
+
+              {/* Telegram Gifts Instructions & Input */}
+              {mode === 'deposit' && paymentMethod === 'gifts' && (
+                <div style={{
+                  background: 'rgba(139, 92, 246, 0.08)',
+                  border: '1px solid rgba(139, 92, 246, 0.3)',
+                  borderRadius: '12px',
+                  padding: '12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px'
+                }}>
+                  <div style={{ fontSize: '12px', color: '#e9d5ff', lineHeight: 1.4 }}>
+                    1. Отправьте подарок на <strong>@{giftsReceiver}</strong><br />
+                    2. Укажите сумму (оценку) выше и ссылку / название подарка ниже:
+                  </div>
+                  <input
+                    type="text"
+                    className="amount-input"
+                    style={{ fontSize: '14px', padding: '10px 12px', width: '100%', boxSizing: 'border-box' }}
+                    value={giftInfo}
+                    onChange={e => setGiftInfo(e.target.value)}
+                    placeholder="https://t.me/nft/... или название подарка"
+                    maxLength={250}
+                  />
+                  <button
+                    type="button"
+                    className="preset-btn"
+                    onClick={() => {
+                      const url = `https://t.me/${giftsReceiver}`;
+                      if (typeof window !== 'undefined' && window.Telegram?.WebApp?.openTelegramLink) {
+                        window.Telegram.WebApp.openTelegramLink(url);
+                      } else if (typeof window !== 'undefined') {
+                        window.open(url, '_blank');
+                      }
+                    }}
+                    style={{ width: '100%', padding: '8px', fontSize: '12px', fontWeight: 700 }}
+                  >
+                    ↗ Открыть @{giftsReceiver} для отправки подарка
+                  </button>
+                </div>
+              )}
 
               {/* Wallet Address Input for Manual Withdrawal */}
               {mode === 'withdraw' && (paymentMethod === 'usdt_trc20' || paymentMethod === 'gram_ton') && (
@@ -797,7 +1036,11 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
               >
                 {isCreating ? 'Создание счета...' : (
                   mode === 'deposit' 
-                    ? `Получить реквизиты (${paymentMethod === 'usdt_trc20' ? 'USDT TRC-20' : paymentMethod === 'gram_ton' ? 'Gram (TON)' : paymentMethod === 'xrocket' ? 'xRocket' : paymentMethod === 'laveshka' ? 'Lave Pay' : 'CryptoBot'})` 
+                    ? (paymentMethod === 'stars'
+                        ? `Оплатить ${Math.max(1, Math.round((parseFloat(String(amount || 0)) || 0) * starsPerUsd))} ⭐ (Telegram Stars)`
+                        : (paymentMethod === 'gifts'
+                            ? 'Отправить заявку на пополнение подарком'
+                            : `Получить реквизиты (${paymentMethod === 'usdt_trc20' ? 'USDT TRC-20' : paymentMethod === 'gram_ton' ? 'Gram (TON)' : paymentMethod === 'xrocket' ? 'xRocket' : paymentMethod === 'laveshka' ? 'Lave Pay' : 'CryptoBot'})`))
                     : ((parseFloat(String(userStats?.totalDeposits || 0)) || 0) < 5
                         ? `Нужен депозит от 5.00 USDT`
                         : (wagerRequired > 0 
