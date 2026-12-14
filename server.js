@@ -611,6 +611,7 @@ const LAVEPAY_WEBHOOK_SECRET = process.env.LAVEPAY_WEBHOOK_SECRET || process.env
 const LAVEPAY_BASE_URL = 'https://laveshka.io/merchant/v1';
 const STARS_PER_USD = Math.max(1, parseFloat(process.env.STARS_PER_USD) || 75);
 const GIFTS_RECEIVER_USERNAME = (process.env.GIFTS_RECEIVER_USERNAME || SUPPORT_USERNAME || 'rxhelpmate').replace(/^@/, '');
+const GIFT_AUTO_DISCOUNT = Math.min(1, Math.max(0.1, parseFloat(process.env.GIFT_AUTO_DISCOUNT) || 0.85));
 
 const GAME_CHAT_ID = process.env.COMMUNITY_CHAT_ID || process.env.GAME_CHAT_ID || '-1004342464565';
 const BETS_CHANNEL_ID = process.env.BETS_CHANNEL_ID || '-1003974356935';
@@ -6706,7 +6707,17 @@ function initTelegramBot(token) {
           }
 
           const isApprove = data.startsWith('g_appr_');
-          const giftId = data.replace('g_appr_', '').replace('g_rejc_', '');
+          const rawRest = data.replace('g_appr_', '').replace('g_rejc_', '');
+          let giftId = rawRest;
+          let overrideAmount = null;
+          if (isApprove && rawRest.includes('_')) {
+            const lastUnderscore = rawRest.lastIndexOf('_');
+            const maybeAmt = parseFloat(rawRest.slice(lastUnderscore + 1));
+            if (!isNaN(maybeAmt) && maybeAmt > 0) {
+              giftId = rawRest.slice(0, lastUnderscore);
+              overrideAmount = maybeAmt;
+            }
+          }
           const gift = db.data.giftDeposits?.[giftId];
           if (!gift) {
             return telegramBot.answerCallbackQuery(query.id, {
@@ -6719,6 +6730,10 @@ function initTelegramBot(token) {
               text: `ℹ️ Заявка уже обработана (${gift.status === 'approved' ? 'одобрена' : 'отклонена'}).`,
               show_alert: true
             });
+          }
+
+          if (overrideAmount !== null) {
+            gift.amount = parseFloat(overrideAmount.toFixed(2));
           }
 
           const adminName = query.from.username ? `@${query.from.username}` : (query.from.first_name || adminId);
@@ -7084,6 +7099,233 @@ function initTelegramBot(token) {
     });
 
     // ==========================================
+    // TELEGRAM GIFTS AUTO-DETECTION (REGULAR & NFT)
+    // ==========================================
+    async function handleIncomingGiftMessage(msg) {
+      if (!msg || (!msg.gift && !msg.unique_gift)) return false;
+      try {
+        const senderId = String(msg.from?.id || '');
+        if (!senderId || msg.from?.is_bot) return true;
+
+        const connId = msg.business_connection_id || null;
+        const connInfo = connId ? db.data.businessConnections?.[connId] : null;
+        // Ignore outgoing gifts sent by the business owner themselves
+        if (connInfo && String(connInfo.userId) === senderId) return true;
+
+        const senderName = msg.from?.first_name || (msg.from?.username ? `@${msg.from.username}` : `Игрок #${senderId}`);
+        if (!db.data.processedGifts) db.data.processedGifts = {};
+
+        // 1. Regular Gift -> auto-convert to Stars (if Business) & credit balance
+        if (msg.gift) {
+          const g = msg.gift;
+          const giftKey = g.owned_gift_id || `reg_${msg.chat?.id}_${msg.message_id}`;
+          if (db.data.processedGifts[giftKey]) return true;
+
+          let starsEarned = Number(g.convert_star_count || 0);
+          let converted = false;
+
+          if (connId && g.owned_gift_id && g.convert_star_count && BOT_TOKEN) {
+            try {
+              const convRes = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/convertGiftToStars`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  business_connection_id: connId,
+                  owned_gift_id: g.owned_gift_id
+                })
+              });
+              const convData = await convRes.json();
+              if (convRes.ok && convData.ok) {
+                converted = true;
+              } else {
+                console.warn('[GiftAuto] convertGiftToStars note:', convData.description || convData);
+              }
+            } catch (convErr) {
+              console.warn('[GiftAuto] convertGiftToStars error:', convErr.message);
+            }
+          }
+
+          if (!starsEarned && g.gift?.star_count) {
+            starsEarned = Math.max(1, Math.round(Number(g.gift.star_count) * 0.85));
+          }
+          if (!starsEarned || starsEarned <= 0) return true;
+
+          const usdAmount = parseFloat((starsEarned / STARS_PER_USD).toFixed(2));
+          if (usdAmount < 0.01) return true;
+
+          db.data.processedGifts[giftKey] = {
+            type: 'regular',
+            userId: senderId,
+            starsEarned,
+            usdAmount,
+            converted,
+            at: new Date().toISOString()
+          };
+
+          db.getUser(senderId, senderName);
+          const updatedUser = db.recordDeposit(senderId, {
+            amount: usdAmount,
+            method: 'gifts',
+            invoiceId: `GIFT-${giftKey.slice(0, 16)}`
+          });
+          db.syncUserToSupabase(updatedUser).catch(() => {});
+
+          console.log(`[GiftAuto] 🎁 Regular gift from ${senderId}: ${starsEarned} ⭐ -> +$${usdAmount.toFixed(2)} (converted=${converted})`);
+
+          telegramBot.sendMessage(
+            senderId,
+            `🎁 <b>Подарок получен и автоматически зачислен!</b>\n\n⭐ Эквивалент: <b>${starsEarned} звёзд</b>\n💰 На баланс зачислено: <b>+$${usdAmount.toFixed(2)} USDT</b>\n💳 Текущий баланс: <b>$${updatedUser.balance.toFixed(2)} USDT</b>`,
+            { parse_mode: 'HTML' }
+          ).catch(() => {});
+          return true;
+        }
+
+        // 2. Unique (NFT) Gift -> auto-estimate by floor/resale or send to admin with quick buttons
+        if (msg.unique_gift) {
+          const ug = msg.unique_gift;
+          const giftObj = ug.gift || {};
+          const giftSlug = giftObj.name || '';
+          const giftKey = ug.owned_gift_id || giftSlug || `nft_${msg.chat?.id}_${msg.message_id}`;
+          if (db.data.processedGifts[giftKey]) return true;
+
+          const giftTitle = giftObj.base_name
+            ? `${giftObj.base_name}${giftObj.number ? ` #${giftObj.number}` : ''}`
+            : (giftSlug || 'NFT Подарок');
+          const giftUrl = giftSlug ? `https://t.me/nft/${giftSlug}` : giftTitle;
+
+          // Try automatic valuation:
+          // 1) Admin-configured floor prices by collection name (db.data.settings.giftFloorPrices)
+          // 2) last_resale_amount (TON or XTR) from Telegram Bot API
+          let estimatedUsd = 0;
+          const floorMap = db.data.settings?.giftFloorPrices || {};
+          if (giftObj.base_name && floorMap[giftObj.base_name] > 0) {
+            estimatedUsd = parseFloat((Number(floorMap[giftObj.base_name]) * GIFT_AUTO_DISCOUNT).toFixed(2));
+          } else if (ug.last_resale_amount && ug.last_resale_currency) {
+            if (ug.last_resale_currency === 'TON') {
+              const tonPrice = await getLiveTonPrice().catch(() => 1.46);
+              const tonVal = Number(ug.last_resale_amount) / 1e9;
+              estimatedUsd = parseFloat((tonVal * tonPrice * GIFT_AUTO_DISCOUNT).toFixed(2));
+            } else if (ug.last_resale_currency === 'XTR') {
+              estimatedUsd = parseFloat(((Number(ug.last_resale_amount) / STARS_PER_USD) * GIFT_AUTO_DISCOUNT).toFixed(2));
+            }
+          }
+
+          db.data.processedGifts[giftKey] = {
+            type: 'unique',
+            userId: senderId,
+            giftSlug,
+            giftTitle,
+            estimatedUsd,
+            at: new Date().toISOString()
+          };
+
+          db.getUser(senderId, senderName);
+
+          if (estimatedUsd >= 1.0) {
+            const updatedUser = db.recordDeposit(senderId, {
+              amount: estimatedUsd,
+              method: 'gifts',
+              invoiceId: `NFT-${giftSlug || giftKey.slice(0, 12)}`
+            });
+            db.syncUserToSupabase(updatedUser).catch(() => {});
+
+            console.log(`[GiftAuto] 💎 NFT gift "${giftTitle}" from ${senderId} auto-credited +$${estimatedUsd.toFixed(2)}`);
+
+            telegramBot.sendMessage(
+              senderId,
+              `💎 <b>Коллекционный подарок «${escapeHtml(giftTitle)}» принят автоматически!</b>\n\n💰 На баланс зачислено: <b>+$${estimatedUsd.toFixed(2)} USDT</b>\n💳 Текущий баланс: <b>$${updatedUser.balance.toFixed(2)} USDT</b>`,
+              { parse_mode: 'HTML' }
+            ).catch(() => {});
+
+            const targetGroup = db.data.settings?.adminGroupId;
+            const infoText = `💎 <b>Авто-депозит NFT-подарком</b>\n👤 ${escapeHtml(senderName)} (ID: <code>${escapeHtml(senderId)}</code>)\n🎁 ${escapeHtml(giftTitle)}\n🔗 ${escapeHtml(giftUrl)}\n💰 Зачислено автоматически: <b>+$${estimatedUsd.toFixed(2)} USDT</b>`;
+            if (targetGroup) {
+              telegramBot.sendMessage(targetGroup, infoText, { parse_mode: 'HTML' }).catch(() => {});
+            }
+            return true;
+          }
+
+          // No automatic price available -> create pending giftDeposit and notify admins with quick-approve buttons
+          const giftId = `GIFT-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+          if (!db.data.giftDeposits) db.data.giftDeposits = {};
+          db.data.giftDeposits[giftId] = {
+            id: giftId,
+            userId: senderId,
+            userName: senderName,
+            amount: 5.00,
+            giftInfo: `${giftTitle} (${giftUrl})`,
+            status: 'pending',
+            autoDetected: true,
+            createdAt: new Date().toISOString()
+          };
+          db.save();
+
+          telegramBot.sendMessage(
+            senderId,
+            `🎁 <b>Коллекционный подарок «${escapeHtml(giftTitle)}» получен!</b>\n\nЗаявка <code>${giftId}</code> автоматически отправлена администратору на оценку. Баланс пополнится сразу после подтверждения.`,
+            { parse_mode: 'HTML' }
+          ).catch(() => {});
+
+          const admText =
+`🎁 <b>Автодетект NFT-подарка #${escapeHtml(giftId)}</b>
+
+👤 <b>Игрок:</b> ${escapeHtml(senderName)} (ID: <code>${escapeHtml(senderId)}</code>)
+💎 <b>Подарок:</b> ${escapeHtml(giftTitle)}
+🔗 <b>Ссылка:</b> ${escapeHtml(giftUrl)}
+
+<i>Выберите сумму зачисления или отклоните заявку:</i>`;
+          const admMarkup = {
+            inline_keyboard: [
+              [
+                { text: '✅ +$5', callback_data: `g_appr_${giftId}_5` },
+                { text: '✅ +$15', callback_data: `g_appr_${giftId}_15` },
+                { text: '✅ +$50', callback_data: `g_appr_${giftId}_50` },
+                { text: '✅ +$100', callback_data: `g_appr_${giftId}_100` }
+              ],
+              [{ text: '❌ Отказать', callback_data: `g_rejc_${giftId}` }]
+            ]
+          };
+          const targetGroup = db.data.settings?.adminGroupId;
+          if (targetGroup) {
+            telegramBot.sendMessage(targetGroup, admText, { parse_mode: 'HTML', reply_markup: admMarkup }).catch(() => {});
+          } else {
+            const admins = db.data.admins || DEFAULT_ADMINS;
+            for (const aId of admins) {
+              telegramBot.sendMessage(aId, admText, { parse_mode: 'HTML', reply_markup: admMarkup }).catch(() => {});
+            }
+          }
+          return true;
+        }
+      } catch (err) {
+        console.error('[GiftAuto] Error handling incoming gift:', err.message);
+      }
+      return false;
+    }
+
+    telegramBot.on('business_connection', (conn) => {
+      try {
+        if (!conn || !conn.id) return;
+        if (!db.data.businessConnections) db.data.businessConnections = {};
+        if (conn.is_enabled === false) {
+          delete db.data.businessConnections[conn.id];
+        } else {
+          db.data.businessConnections[conn.id] = {
+            id: conn.id,
+            userId: String(conn.user?.id || ''),
+            rights: conn.rights || null,
+            updatedAt: new Date().toISOString()
+          };
+        }
+        db.save();
+        console.log(`[Business] 🔗 Connection ${conn.id} (${conn.is_enabled ? 'enabled' : 'disabled'}) for user ${conn.user?.id}`);
+      } catch (e) {}
+    });
+
+    telegramBot.on('business_message', async (msg) => {
+      await handleIncomingGiftMessage(msg);
+    });
+
+    // ==========================================
     // TELEGRAM STARS PAYMENTS (XTR)
     // ==========================================
     telegramBot.on('pre_checkout_query', async (query) => {
@@ -7108,6 +7350,12 @@ function initTelegramBot(token) {
     // ==========================================
     telegramBot.on('message', async (msg) => {
       try {
+        // Handle incoming Telegram Gifts (regular or NFT)
+        if (msg.gift || msg.unique_gift) {
+          await handleIncomingGiftMessage(msg);
+          return;
+        }
+
         // Handle successful Telegram Stars payment (XTR)
         if (msg.successful_payment && msg.successful_payment.currency === 'XTR') {
           try {

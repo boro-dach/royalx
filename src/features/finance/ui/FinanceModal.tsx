@@ -975,9 +975,9 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
                   flexDirection: 'column',
                   gap: '8px'
                 }}>
-                  <div style={{ fontSize: '12px', color: '#e9d5ff', lineHeight: 1.4 }}>
-                    1. Отправьте подарок на <strong>@{giftsReceiver}</strong><br />
-                    2. Укажите сумму (оценку) выше и ссылку / название подарка ниже:
+                  <div style={{ fontSize: '12px', color: '#e9d5ff', lineHeight: 1.45 }}>
+                    • Отправьте подарок на <strong>@{giftsReceiver}</strong> — <strong>обычные подарки</strong> зачисляются автоматически, а <strong>NFT-подарки</strong> определяются ботом автоматически.<br />
+                    • Если отправляли вручную без автодетекта, укажите сумму (оценку) выше и ссылку/название ниже:
                   </div>
                   <input
                     type="text"
