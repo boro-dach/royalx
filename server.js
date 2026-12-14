@@ -610,7 +610,7 @@ const LAVEPAY_KEY = process.env.LAVEPAY_KEY || process.env.LAVE_KEY || '';
 const LAVEPAY_WEBHOOK_SECRET = process.env.LAVEPAY_WEBHOOK_SECRET || process.env.LAVE_WEBHOOK_SECRET || '';
 const LAVEPAY_BASE_URL = 'https://laveshka.io/merchant/v1';
 const STARS_PER_USD = Math.max(1, parseFloat(process.env.STARS_PER_USD) || 75);
-const GIFTS_RECEIVER_USERNAME = (process.env.GIFTS_RECEIVER_USERNAME || SUPPORT_USERNAME || 'rxhelpmate').replace(/^@/, '');
+const GIFTS_RECEIVER_USERNAME = (process.env.GIFTS_RECEIVER_USERNAME || 'rxhelpmate').replace(/^@/, '');
 const GIFT_AUTO_DISCOUNT = Math.min(1, Math.max(0.1, parseFloat(process.env.GIFT_AUTO_DISCOUNT) || 0.85));
 
 const GAME_CHAT_ID = process.env.COMMUNITY_CHAT_ID || process.env.GAME_CHAT_ID || '-1004342464565';

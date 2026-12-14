@@ -41,7 +41,7 @@ export default function FinanceModal({ initialMode = 'deposit' }) {
   const [copiedField, setCopiedField] = useState<any>(null);
   const [tonRate, setTonRate] = useState(1.46);
   const [starsPerUsd, setStarsPerUsd] = useState(75);
-  const [giftsReceiver, setGiftsReceiver] = useState(APP_CONFIG.supportUsername || 'rxhelpmate');
+  const [giftsReceiver, setGiftsReceiver] = useState('rxhelpmate');
   const [giftInfo, setGiftInfo] = useState('');
 
   // Auto-withdrawal check state (CryptoBot check / xRocket)
